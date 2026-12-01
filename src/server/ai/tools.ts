@@ -1,4 +1,4 @@
-import { FunctionDeclaration, Type } from '@google/genai';
+import { type FunctionDeclaration, Type } from '@google/genai';
 import {
   createCalendarEventRaw,
   createUserGoal,
@@ -8,8 +8,8 @@ import {
   listUserGoals,
   listUserProjects,
   listUserTasks,
-  TaskPriority,
-  TaskStatus,
+  type TaskPriority,
+  type TaskStatus,
   updateUserProject,
   updateUserTask,
 } from '../repositories/lifeos.ts';
@@ -364,6 +364,12 @@ export async function executeLifeOSTool(
 
     case 'complete_task': {
       const taskId = Number(args.taskId);
+      if (!Number.isInteger(taskId) || taskId <= 0) {
+        return {
+          result: { error: 'Valid positive integer taskId is required' },
+          actionRecord: { tool: 'complete_task', summary: 'Invalid taskId', mutated: false },
+        };
+      }
       const updated = await updateUserTask(userId, taskId, {
         status: 'DONE',
         actualMinutes: typeof args.actualMinutes === 'number' ? args.actualMinutes : undefined,
@@ -414,6 +420,12 @@ export async function executeLifeOSTool(
 
     case 'update_project': {
       const projectId = Number(args.projectId);
+      if (!Number.isInteger(projectId) || projectId <= 0) {
+        return {
+          result: { error: 'Valid positive integer projectId is required' },
+          actionRecord: { tool: 'update_project', summary: 'Invalid projectId', mutated: false },
+        };
+      }
       const updated = await updateUserProject(userId, projectId, {
         name: typeof args.name === 'string' ? args.name : undefined,
         description: typeof args.description === 'string' ? args.description : undefined,
@@ -444,6 +456,12 @@ export async function executeLifeOSTool(
 
     case 'create_goal': {
       const title = String(args.title || '').trim();
+      if (!title) {
+        return {
+          result: { error: 'Goal title is required' },
+          actionRecord: { tool: 'create_goal', summary: 'Missing goal title', mutated: false },
+        };
+      }
       const created = await createUserGoal(userId, {
         title,
         description: typeof args.description === 'string' ? args.description : '',
@@ -465,11 +483,25 @@ export async function executeLifeOSTool(
     }
 
     case 'create_calendar_event': {
+      const startTime = String(args.startTime || '');
+      const endTime = String(args.endTime || '');
+      const startParsed = new Date(startTime);
+      const endParsed = new Date(endTime);
+      if (Number.isNaN(startParsed.getTime()) || Number.isNaN(endParsed.getTime())) {
+        return {
+          result: { error: 'Valid ISO 8601 startTime and endTime are required' },
+          actionRecord: { tool: 'create_calendar_event', summary: 'Invalid event times', mutated: false },
+        };
+      }
+      const safeEnd =
+        endParsed.getTime() <= startParsed.getTime()
+          ? new Date(startParsed.getTime() + 60 * 60000).toISOString()
+          : endTime;
       const created = await createCalendarEventRaw(userId, {
         title: String(args.title || 'Focus Block'),
         description: typeof args.description === 'string' ? args.description : '',
-        startTime: String(args.startTime),
-        endTime: String(args.endTime),
+        startTime,
+        endTime: safeEnd,
         location: typeof args.location === 'string' ? args.location : '',
       });
       return {

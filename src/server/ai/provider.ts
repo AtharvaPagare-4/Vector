@@ -1,4 +1,4 @@
-import { Content, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { type Content, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   getAnalyticsSummary,
   listCalendarEventsRaw,
@@ -7,7 +7,7 @@ import {
   listUserTasks,
 } from '../repositories/lifeos.ts';
 import {
-  ExecutedToolAction,
+  type ExecutedToolAction,
   executeLifeOSTool,
   lifeosToolDeclarations,
 } from './tools.ts';
@@ -85,6 +85,42 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
+
+function safeParseJson<T>(rawText: string | undefined, fallback: T): T {
+  const cleaned = (rawText ?? '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return fallback;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function formatGeminiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'AI request failed');
+  try {
+    const parsed = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } };
+    if (parsed?.error?.message) {
+      if (parsed.error.code === 400 || parsed.error.status === 'INVALID_ARGUMENT') {
+        return 'Gemini API key is invalid. Please check your GEMINI_API_KEY in Settings > Secrets.';
+      }
+      if (parsed.error.code === 403 || parsed.error.status === 'PERMISSION_DENIED') {
+        return 'Gemini API permission denied. Please verify your GEMINI_API_KEY in Settings > Secrets.';
+      }
+      if (parsed.error.code === 429 || parsed.error.status === 'RESOURCE_EXHAUSTED') {
+        return 'Gemini API rate limit reached. Please retry in a moment or check your API quota.';
+      }
+      return parsed.error.message;
+    }
+  } catch {
+    // not JSON, return original message
+  }
+  return raw;
+}
 
 export class GeminiAIProvider implements AIProvider {
   readonly name = 'gemini';
@@ -216,7 +252,7 @@ export class GeminiAIProvider implements AIProvider {
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as NextActionRecommendation;
+    const parsed = safeParseJson<Partial<NextActionRecommendation>>(response.text, {});
     return {
       recommendedTaskId: parsed.recommendedTaskId ?? openTasks[0].id,
       title: parsed.title || openTasks[0].title,
@@ -300,7 +336,7 @@ Rules:
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as ParsedNaturalLanguagePlan;
+    const parsed = safeParseJson<Partial<ParsedNaturalLanguagePlan>>(response.text, {});
     return {
       summary: parsed.summary || `Create "${input}"`,
       requiresConfirmation: Boolean(parsed.requiresConfirmation),

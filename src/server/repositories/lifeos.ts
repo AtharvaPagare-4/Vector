@@ -83,6 +83,46 @@ export async function getUserProfile(userId: number) {
   }
 }
 
+function parseOptionalDate(value: string | null | undefined): Date | null {
+  if (!value || !String(value).trim()) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(`Invalid date value: "${value}"`);
+  }
+  return parsed;
+}
+
+function toLocalDateKey(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+async function resolveOwnedProjectId(
+  userId: number,
+  projectId: number | null | undefined
+): Promise<number | null> {
+  if (!projectId || !Number.isInteger(projectId) || projectId <= 0) return null;
+  const rows = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.userId, userId)))
+    .limit(1);
+  return rows[0]?.id ?? null;
+}
+
+async function resolveOwnedGoalId(
+  userId: number,
+  goalId: number | null | undefined
+): Promise<number | null> {
+  if (!goalId || !Number.isInteger(goalId) || goalId <= 0) return null;
+  const rows = await db
+    .select({ id: goals.id })
+    .from(goals)
+    .where(and(eq(goals.id, goalId), eq(goals.userId, userId)))
+    .limit(1);
+  return rows[0]?.id ?? null;
+}
+
 export async function updateUserProfile(
   userId: number,
   updates: {
@@ -97,12 +137,25 @@ export async function updateUserProfile(
   }
 ) {
   try {
+    const cleanUpdates: Partial<typeof profiles.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (updates.displayName !== undefined) cleanUpdates.displayName = updates.displayName;
+    if (updates.timezone !== undefined) cleanUpdates.timezone = updates.timezone;
+    if (updates.theme !== undefined) cleanUpdates.theme = updates.theme;
+    if (updates.workdayStart !== undefined) cleanUpdates.workdayStart = updates.workdayStart;
+    if (updates.workdayEnd !== undefined) cleanUpdates.workdayEnd = updates.workdayEnd;
+    if (updates.aiModel !== undefined) cleanUpdates.aiModel = updates.aiModel;
+    if (updates.aiBriefingEnabled !== undefined) {
+      cleanUpdates.aiBriefingEnabled = updates.aiBriefingEnabled;
+    }
+    if (updates.notificationsEnabled !== undefined) {
+      cleanUpdates.notificationsEnabled = updates.notificationsEnabled;
+    }
+
     const [updated] = await db
       .update(profiles)
-      .set({
-        ...updates,
-        updatedAt: new Date(),
-      })
+      .set(cleanUpdates)
       .where(eq(profiles.userId, userId))
       .returning();
     return updated;
@@ -196,6 +249,12 @@ export async function listUserTasks(userId: number) {
 export async function createUserTask(userId: number, input: CreateTaskInput) {
   try {
     const status = input.status ?? 'TODO';
+    const [validProjectId, validGoalId] = await Promise.all([
+      resolveOwnedProjectId(userId, input.projectId),
+      resolveOwnedGoalId(userId, input.goalId),
+    ]);
+    const estimated = Number(input.estimatedMinutes ?? 30);
+
     const [created] = await db
       .insert(tasks)
       .values({
@@ -204,12 +263,12 @@ export async function createUserTask(userId: number, input: CreateTaskInput) {
         description: input.description?.trim() ?? '',
         status,
         priority: input.priority ?? 'MEDIUM',
-        dueDate: input.dueDate ? new Date(input.dueDate) : null,
-        scheduledStart: input.scheduledStart ? new Date(input.scheduledStart) : null,
-        estimatedMinutes: Math.max(5, Math.min(600, Number(input.estimatedMinutes ?? 30))),
+        dueDate: parseOptionalDate(input.dueDate),
+        scheduledStart: parseOptionalDate(input.scheduledStart),
+        estimatedMinutes: Math.max(5, Math.min(600, Number.isFinite(estimated) ? estimated : 30)),
         actualMinutes: input.actualMinutes ?? null,
-        projectId: input.projectId ?? null,
-        goalId: input.goalId ?? null,
+        projectId: validProjectId,
+        goalId: validGoalId,
         notes: input.notes ?? '',
         completedAt: status === 'DONE' ? new Date() : null,
       })
@@ -227,7 +286,9 @@ export async function createUserTask(userId: number, input: CreateTaskInput) {
     return allTasks.find((t) => t.id === created.id) ?? { ...created, tags: [] };
   } catch (error) {
     console.error('Failed to create task:', error);
-    throw new Error('Failed to create task.', { cause: error });
+    throw new Error(error instanceof Error ? error.message : 'Failed to create task.', {
+      cause: error,
+    });
   }
 }
 
@@ -259,26 +320,37 @@ export async function updateUserTask(
       completedAt: nextCompletedAt,
     };
 
-    if (input.title !== undefined) updateValues.title = input.title.trim();
+    if (input.title !== undefined && input.title.trim()) {
+      updateValues.title = input.title.trim();
+    }
     if (input.description !== undefined) updateValues.description = input.description;
     if (input.status !== undefined) updateValues.status = input.status;
     if (input.priority !== undefined) updateValues.priority = input.priority;
     if (input.dueDate !== undefined) {
-      updateValues.dueDate = input.dueDate ? new Date(input.dueDate) : null;
+      updateValues.dueDate = parseOptionalDate(input.dueDate);
     }
     if (input.scheduledStart !== undefined) {
-      updateValues.scheduledStart = input.scheduledStart ? new Date(input.scheduledStart) : null;
+      updateValues.scheduledStart = parseOptionalDate(input.scheduledStart);
     }
     if (input.estimatedMinutes !== undefined) {
-      updateValues.estimatedMinutes = Math.max(5, Math.min(600, Number(input.estimatedMinutes)));
+      const est = Number(input.estimatedMinutes);
+      if (Number.isFinite(est)) {
+        updateValues.estimatedMinutes = Math.max(5, Math.min(600, est));
+      }
     }
     if (input.actualMinutes !== undefined) {
       updateValues.actualMinutes = input.actualMinutes;
     }
-    if (input.projectId !== undefined) updateValues.projectId = input.projectId;
-    if (input.goalId !== undefined) updateValues.goalId = input.goalId;
+    if (input.projectId !== undefined) {
+      updateValues.projectId = await resolveOwnedProjectId(userId, input.projectId);
+    }
+    if (input.goalId !== undefined) {
+      updateValues.goalId = await resolveOwnedGoalId(userId, input.goalId);
+    }
     if (input.notes !== undefined) updateValues.notes = input.notes;
-    if (input.position !== undefined) updateValues.position = input.position;
+    if (input.position !== undefined && Number.isFinite(input.position)) {
+      updateValues.position = input.position;
+    }
 
     const [updated] = await db
       .update(tasks)
@@ -426,7 +498,7 @@ export async function createUserProject(
         icon: input.icon ?? 'folder',
         color: input.color ?? '#3B82F6',
         status: input.status ?? 'ACTIVE',
-        deadline: input.deadline ? new Date(input.deadline) : null,
+        deadline: parseOptionalDate(input.deadline),
         notes: input.notes ?? '',
       })
       .returning();
@@ -475,13 +547,13 @@ export async function updateUserProject(
     const setValues: Partial<typeof projects.$inferInsert> = {
       updatedAt: new Date(),
     };
-    if (input.name !== undefined) setValues.name = input.name.trim();
+    if (input.name !== undefined && input.name.trim()) setValues.name = input.name.trim();
     if (input.description !== undefined) setValues.description = input.description;
     if (input.icon !== undefined) setValues.icon = input.icon;
     if (input.color !== undefined) setValues.color = input.color;
     if (input.status !== undefined) setValues.status = input.status;
     if (input.deadline !== undefined) {
-      setValues.deadline = input.deadline ? new Date(input.deadline) : null;
+      setValues.deadline = parseOptionalDate(input.deadline);
     }
     if (input.notes !== undefined) setValues.notes = input.notes;
 
@@ -588,6 +660,7 @@ export async function createUserGoal(
   }
 ) {
   try {
+    const validProjectId = await resolveOwnedProjectId(userId, input.projectId);
     const [created] = await db
       .insert(goals)
       .values({
@@ -595,9 +668,9 @@ export async function createUserGoal(
         title: input.title.trim(),
         description: input.description?.trim() ?? '',
         category: input.category?.trim() || 'Personal',
-        targetDate: input.targetDate ? new Date(input.targetDate) : null,
+        targetDate: parseOptionalDate(input.targetDate),
         progress: Math.max(0, Math.min(100, Number(input.progress ?? 0))),
-        projectId: input.projectId ?? null,
+        projectId: validProjectId,
       })
       .returning();
 
@@ -642,16 +715,18 @@ export async function updateUserGoal(
     const setValues: Partial<typeof goals.$inferInsert> = {
       updatedAt: new Date(),
     };
-    if (input.title !== undefined) setValues.title = input.title.trim();
+    if (input.title !== undefined && input.title.trim()) setValues.title = input.title.trim();
     if (input.description !== undefined) setValues.description = input.description;
     if (input.category !== undefined) setValues.category = input.category;
     if (input.targetDate !== undefined) {
-      setValues.targetDate = input.targetDate ? new Date(input.targetDate) : null;
+      setValues.targetDate = parseOptionalDate(input.targetDate);
     }
-    if (input.progress !== undefined) {
+    if (input.progress !== undefined && Number.isFinite(Number(input.progress))) {
       setValues.progress = Math.max(0, Math.min(100, Number(input.progress)));
     }
-    if (input.projectId !== undefined) setValues.projectId = input.projectId;
+    if (input.projectId !== undefined) {
+      setValues.projectId = await resolveOwnedProjectId(userId, input.projectId);
+    }
     if (input.status !== undefined) setValues.status = input.status;
 
     const [updated] = await db
@@ -784,14 +859,23 @@ export async function createCalendarEventRaw(
   }
 ) {
   try {
+    const start = parseOptionalDate(input.startTime);
+    const end = parseOptionalDate(input.endTime);
+    if (!start || !end) {
+      throw new Error('Valid startTime and endTime are required.');
+    }
+    if (end.getTime() <= start.getTime()) {
+      throw new Error('Event end time must be after start time.');
+    }
+
     const [created] = await db
       .insert(calendarEvents)
       .values({
         userId,
         title: input.title.trim(),
         description: input.description?.trim() ?? '',
-        startTime: new Date(input.startTime),
-        endTime: new Date(input.endTime),
+        startTime: start,
+        endTime: end,
         allDay: Boolean(input.allDay),
         location: input.location?.trim() ?? '',
         provider: 'local',
@@ -810,7 +894,9 @@ export async function createCalendarEventRaw(
     return created;
   } catch (error) {
     console.error('Failed to create calendar event:', error);
-    throw new Error('Failed to create calendar event.', { cause: error });
+    throw new Error(error instanceof Error ? error.message : 'Failed to create calendar event.', {
+      cause: error,
+    });
   }
 }
 
@@ -829,13 +915,28 @@ export async function updateCalendarEventRaw(
 ) {
   try {
     const setValues: Partial<typeof calendarEvents.$inferInsert> = {};
-    if (input.title !== undefined) setValues.title = input.title.trim();
+    if (input.title !== undefined && input.title.trim()) setValues.title = input.title.trim();
     if (input.description !== undefined) setValues.description = input.description;
-    if (input.startTime !== undefined) setValues.startTime = new Date(input.startTime);
-    if (input.endTime !== undefined) setValues.endTime = new Date(input.endTime);
+    if (input.startTime !== undefined) {
+      const start = parseOptionalDate(input.startTime);
+      if (start) setValues.startTime = start;
+    }
+    if (input.endTime !== undefined) {
+      const end = parseOptionalDate(input.endTime);
+      if (end) setValues.endTime = end;
+    }
     if (input.allDay !== undefined) setValues.allDay = input.allDay;
     if (input.location !== undefined) setValues.location = input.location;
     if (input.color !== undefined) setValues.color = input.color;
+
+    if (Object.keys(setValues).length === 0) {
+      const existing = await db
+        .select()
+        .from(calendarEvents)
+        .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)))
+        .limit(1);
+      return existing[0] ?? null;
+    }
 
     const [updated] = await db
       .update(calendarEvents)
@@ -904,19 +1005,19 @@ export async function getAnalyticsSummary(userId: number) {
       0
     );
 
-    // Build 14-day daily completion series
+    // Build 14-day daily completion series aligned to consistent local date keys
     const dailyCompletions: Array<{ date: string; label: string; count: number; minutes: number }> = [];
     for (let i = 13; i >= 0; i--) {
       const d = new Date(now);
       d.setDate(now.getDate() - i);
-      const isoDate = d.toISOString().slice(0, 10);
+      const localDate = toLocalDateKey(d);
       const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       const matching = completedTasks.filter((t) => {
         if (!t.completedAt) return false;
-        return new Date(t.completedAt).toISOString().slice(0, 10) === isoDate;
+        return toLocalDateKey(new Date(t.completedAt)) === localDate;
       });
       dailyCompletions.push({
-        date: isoDate,
+        date: localDate,
         label,
         count: matching.length,
         minutes: matching.reduce((acc, t) => acc + (t.actualMinutes ?? t.estimatedMinutes ?? 30), 0),

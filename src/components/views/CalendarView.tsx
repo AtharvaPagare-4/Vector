@@ -54,13 +54,23 @@ export function CalendarView({ onEditTask }: CalendarViewProps) {
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !startTime || !endTime) return;
+    const start = new Date(startTime);
+    const end = new Date(endTime);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      showToast('Please choose valid start and end times.', 'error');
+      return;
+    }
+    if (end.getTime() <= start.getTime()) {
+      showToast('End time must be after start time.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       await lifeosApi.createEvent({
         title: title.trim(),
         description: description.trim(),
-        startTime: new Date(startTime).toISOString(),
-        endTime: new Date(endTime).toISOString(),
+        startTime: start.toISOString(),
+        endTime: end.toISOString(),
         location: location.trim(),
         color,
       });

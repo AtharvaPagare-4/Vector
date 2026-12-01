@@ -122,6 +122,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, [focusTaskId]);
 
   const refreshBriefing = useCallback(async () => {
+    if (!user) return;
     setBriefingLoading(true);
     setBriefingError(null);
     try {
@@ -134,7 +135,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setBriefingLoading(false);
     }
-  }, []);
+  }, [user]);
 
   const refreshWorkspace = useCallback(
     async (silent = false) => {
@@ -185,8 +186,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setProjects([]);
       setGoals([]);
       setEvents([]);
+      setTags([]);
+      setActivity([]);
+      setAnalytics(null);
       setProfile(null);
       setBriefing(null);
+      setBriefingError(null);
+      setFocusTaskId(null);
+      setFocusElapsedSeconds(0);
+      setPendingAiPrompt(null);
+      setSelectedProjectId(null);
       setLoading(false);
     }
   }, [user, refreshWorkspace]);
@@ -270,16 +279,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (!focusTaskId) return;
     const elapsedMins = Math.max(1, Math.round(focusElapsedSeconds / 60));
     const currentId = focusTaskId;
+    const currentTask = tasks.find((t) => t.id === currentId);
+    const totalMinutes = (currentTask?.actualMinutes ?? 0) + elapsedMins;
     setFocusTaskId(null);
     setFocusElapsedSeconds(0);
     if (markDone) {
       await updateTaskOptimistic(currentId, {
         status: 'DONE',
-        actualMinutes: elapsedMins,
+        actualMinutes: totalMinutes,
       });
       showToast(`Logged ${elapsedMins}m and completed task`, 'success');
     } else {
-      await updateTaskOptimistic(currentId, { actualMinutes: elapsedMins });
+      await updateTaskOptimistic(currentId, { actualMinutes: totalMinutes });
       showToast(`Paused focus timer (${elapsedMins}m logged)`, 'info');
     }
   };

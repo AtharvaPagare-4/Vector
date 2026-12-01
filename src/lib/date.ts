@@ -23,17 +23,20 @@ export function isSameDay(a: Date, b: Date): boolean {
 
 export function isOverdue(dueDate: string | null, status: string): boolean {
   if (!dueDate || status === 'DONE') return false;
-  return new Date(dueDate).getTime() < Date.now();
+  const ts = new Date(dueDate).getTime();
+  return !Number.isNaN(ts) && ts < Date.now();
 }
 
 export function isDueToday(dueDate: string | null): boolean {
   if (!dueDate) return false;
-  return isSameDay(new Date(dueDate), new Date());
+  const d = new Date(dueDate);
+  return !Number.isNaN(d.getTime()) && isSameDay(d, new Date());
 }
 
 export function formatRelativeDue(dueDate: string | null): string {
   if (!dueDate) return 'No deadline';
   const d = new Date(dueDate);
+  if (Number.isNaN(d.getTime())) return 'No deadline';
   const now = new Date();
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
@@ -57,16 +60,27 @@ export function formatRelativeDue(dueDate: string | null): string {
 
 export function formatShortDate(iso: string | null): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleDateString('en-US', {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
   });
 }
 
+export function toLocalDateInputValue(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function toLocalDateTimeInputValue(iso: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

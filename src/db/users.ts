@@ -21,9 +21,6 @@ export async function getOrCreateUser(
   avatarUrl?: string
 ) {
   try {
-    const existing = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
-    const isBrandNew = existing.length === 0;
-
     const result = await db
       .insert(users)
       .values({
@@ -39,16 +36,17 @@ export async function getOrCreateUser(
     const user = result[0];
     const fallbackName = displayName?.trim() || email.split('@')[0] || 'User';
 
-    await db
+    const insertedProfile = await db
       .insert(profiles)
       .values({
         userId: user.id,
         displayName: fallbackName,
         avatarUrl: avatarUrl || null,
       })
-      .onConflictDoNothing({ target: profiles.userId });
+      .onConflictDoNothing({ target: profiles.userId })
+      .returning();
 
-    if (isBrandNew) {
+    if (insertedProfile.length > 0) {
       await seedInitialWorkspace(user.id, fallbackName);
     }
 

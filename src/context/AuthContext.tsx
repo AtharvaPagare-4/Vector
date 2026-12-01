@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -25,8 +25,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 function formatAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/popup-closed-by-user') {
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return 'Sign-in popup was closed before completing.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This domain is not authorized for Google Sign-In in Firebase Authentication settings.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while contacting authentication service. Please try again.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many failed attempts. Please wait a moment and try again.';
   }
   if (code === 'auth/operation-not-allowed') {
     return 'Email/password sign-in is not enabled in Firebase Console yet. Use Continue with Google, or enable Email/Password under Authentication > Sign-in method.';
@@ -50,9 +62,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const signingUpRef = useRef(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      if (signingUpRef.current) return;
       setUser(nextUser);
       setLoading(false);
     });
@@ -85,12 +99,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     displayName: string
   ) => {
     setAuthError(null);
+    signingUpRef.current = true;
     try {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
       if (displayName.trim()) {
         await updateProfile(cred.user, { displayName: displayName.trim() });
+        await cred.user.getIdToken(true);
       }
+      signingUpRef.current = false;
+      setUser(auth.currentUser ?? cred.user);
+      setLoading(false);
     } catch (err) {
+      signingUpRef.current = false;
+      setUser(auth.currentUser);
+      setLoading(false);
       setAuthError(formatAuthError(err));
       throw err;
     }

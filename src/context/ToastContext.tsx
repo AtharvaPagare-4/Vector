@@ -40,7 +40,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#161A22] shadow-lg text-sm text-zinc-900 dark:text-zinc-100"
+            className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#14171F] shadow-lg text-sm text-zinc-900 dark:text-[#ECEEF2]"
           >
             {toast.variant === 'success' && (
               <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
@@ -56,7 +56,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => dismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors"
+              className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>

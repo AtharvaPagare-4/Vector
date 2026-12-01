@@ -45,6 +45,7 @@ export function ProjectsView({
 
   const [confirmDelete, setConfirmDelete] = useState<ProjectItem | null>(null);
   const [notesDraft, setNotesDraft] = useState('');
+  const [notesDirty, setNotesDirty] = useState(false);
   const [savingNotes, setSavingNotes] = useState(false);
 
   const selectedProject = useMemo(
@@ -53,10 +54,16 @@ export function ProjectsView({
   );
 
   useEffect(() => {
-    if (selectedProject) {
+    setNotesDraft(selectedProject?.notes || '');
+    setNotesDirty(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProject?.id]);
+
+  useEffect(() => {
+    if (!notesDirty && selectedProject) {
       setNotesDraft(selectedProject.notes || '');
     }
-  }, [selectedProject]);
+  }, [notesDirty, selectedProject]);
 
   const projectTasks = useMemo(
     () =>
@@ -83,6 +90,7 @@ export function ProjectsView({
     setSavingNotes(true);
     try {
       await lifeosApi.updateProject(selectedProject.id, { notes: notesDraft });
+      setNotesDirty(false);
       await refreshWorkspace(true);
       showToast('Project notes saved', 'success');
     } catch (err) {
@@ -270,7 +278,10 @@ export function ProjectsView({
               <textarea
                 rows={5}
                 value={notesDraft}
-                onChange={(e) => setNotesDraft(e.target.value)}
+                onChange={(e) => {
+                  setNotesDraft(e.target.value);
+                  setNotesDirty(true);
+                }}
                 placeholder="Write project specs, key links, or next steps..."
                 className="w-full p-3.5 rounded-xl text-[13.5px] bg-white dark:bg-[#12151C] border border-zinc-200/70 dark:border-white/[0.06] focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />

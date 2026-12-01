@@ -1,8 +1,8 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { AuthRequest, requireAuth } from './src/middleware/auth.ts';
+import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
 import {
   addGoalMilestone,
   bulkUpdateUserTasks,
@@ -20,8 +20,8 @@ import {
   listUserProjects,
   listUserTags,
   listUserTasks,
-  TaskPriority,
-  TaskStatus,
+  type TaskPriority,
+  type TaskStatus,
   toggleGoalMilestone,
   updateUserGoal,
   updateUserProfile,
@@ -32,7 +32,11 @@ import {
   googleCalendarProvider,
   localCalendarProvider,
 } from './src/server/calendar/provider.ts';
-import { aiProvider, ParsedNaturalLanguagePlan } from './src/server/ai/provider.ts';
+import {
+  aiProvider,
+  formatGeminiError,
+  type ParsedNaturalLanguagePlan,
+} from './src/server/ai/provider.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -388,7 +392,20 @@ app.patch('/api/goals/:id', requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
     const body = req.body ?? {};
-    const updated = await updateUserGoal(req.dbUser!.id, goalId, body);
+    const updated = await updateUserGoal(req.dbUser!.id, goalId, {
+      title: typeof body.title === 'string' ? body.title : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      category: typeof body.category === 'string' ? body.category : undefined,
+      targetDate: body.targetDate !== undefined ? body.targetDate : undefined,
+      progress: typeof body.progress === 'number' ? body.progress : undefined,
+      projectId:
+        body.projectId === null
+          ? null
+          : typeof body.projectId === 'number'
+            ? body.projectId
+            : undefined,
+      status: typeof body.status === 'string' ? body.status : undefined,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Goal not found.' });
       return;
@@ -605,8 +622,7 @@ app.post('/api/ai/briefing', requireAuth, async (req: AuthRequest, res: Response
     res.json({ summary });
   } catch (error) {
     console.error('AI briefing error:', error);
-    const message = error instanceof Error ? error.message : 'AI briefing unavailable';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: formatGeminiError(error) });
   }
 });
 
@@ -618,9 +634,7 @@ app.post('/api/ai/recommend-now', requireAuth, async (req: AuthRequest, res: Res
     res.json({ recommendation });
   } catch (error) {
     console.error('AI recommend-now error:', error);
-    const message =
-      error instanceof Error ? error.message : 'Could not generate recommendation';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: formatGeminiError(error) });
   }
 });
 
@@ -641,8 +655,7 @@ app.post('/api/ai/parse-command', requireAuth, async (req: AuthRequest, res: Res
     res.json({ plan });
   } catch (error) {
     console.error('AI parse-command error:', error);
-    const message = error instanceof Error ? error.message : 'Could not parse command';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: formatGeminiError(error) });
   }
 });
 
@@ -655,26 +668,29 @@ app.post('/api/ai/execute-plan', requireAuth, async (req: AuthRequest, res: Resp
     }
 
     const userId = req.dbUser!.id;
-    const createdProjectMap = new Map<string, number>();
+    const existingProjects = await listUserProjects(userId);
+    const projectMapByName = new Map<string, number>(
+      existingProjects.map((p) => [p.name.toLowerCase(), p.id])
+    );
     const results: Array<{ type: string; id: number; title: string }> = [];
 
     for (const action of plan.actions) {
-      if (action.actionType === 'CREATE_PROJECT') {
+      if (action.actionType === 'CREATE_PROJECT' && action.title?.trim()) {
         const proj = await createUserProject(userId, {
           name: action.title,
           description: action.description || '',
           deadline: action.dueDate || null,
         });
-        createdProjectMap.set(proj.name.toLowerCase(), proj.id);
+        projectMapByName.set(proj.name.toLowerCase(), proj.id);
         results.push({ type: 'project', id: proj.id, title: proj.name });
       }
     }
 
     for (const action of plan.actions) {
-      if (action.actionType === 'CREATE_TASK') {
+      if (action.actionType === 'CREATE_TASK' && action.title?.trim()) {
         let projectId = action.projectId ?? null;
         if (!projectId && action.projectName) {
-          projectId = createdProjectMap.get(action.projectName.toLowerCase()) ?? null;
+          projectId = projectMapByName.get(action.projectName.toLowerCase()) ?? null;
         }
         const task = await createUserTask(userId, {
           title: action.title,
@@ -687,18 +703,21 @@ app.post('/api/ai/execute-plan', requireAuth, async (req: AuthRequest, res: Resp
           tagNames: action.tagNames || [],
         });
         results.push({ type: 'task', id: task.id, title: task.title });
-      } else if (action.actionType === 'CREATE_EVENT') {
-        const start = action.startTime || action.dueDate || new Date().toISOString();
-        const end =
-          action.endTime ||
-          new Date(
-            new Date(start).getTime() + (action.estimatedMinutes || 60) * 60000
-          ).toISOString();
+      } else if (action.actionType === 'CREATE_EVENT' && action.title?.trim()) {
+        const rawStart = action.startTime || action.dueDate || new Date().toISOString();
+        const startDate = Number.isNaN(new Date(rawStart).getTime())
+          ? new Date()
+          : new Date(rawStart);
+        const rawEnd = action.endTime ? new Date(action.endTime) : null;
+        const endDate =
+          rawEnd && !Number.isNaN(rawEnd.getTime()) && rawEnd.getTime() > startDate.getTime()
+            ? rawEnd
+            : new Date(startDate.getTime() + (action.estimatedMinutes || 60) * 60000);
         const ev = await localCalendarProvider.createEvent(userId, {
           title: action.title,
           description: action.description || '',
-          startTime: start,
-          endTime: end,
+          startTime: startDate.toISOString(),
+          endTime: endDate.toISOString(),
         });
         results.push({ type: 'event', id: ev.id, title: ev.title });
       }
@@ -725,8 +744,7 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthRequest, res: Response) =>
     res.json(response);
   } catch (error) {
     console.error('AI chat error:', error);
-    const message = error instanceof Error ? error.message : 'AI assistant error';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: formatGeminiError(error) });
   }
 });
 

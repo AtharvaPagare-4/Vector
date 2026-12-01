@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { lifeosApi } from '../../lib/api';
+import { toLocalDateInputValue } from '../../lib/date';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useToast } from '../../context/ToastContext';
 import type { GoalItem } from '../../types/lifeos';
@@ -30,11 +31,7 @@ export function GoalModal({ open, onClose, editingGoal = null }: GoalModalProps)
       setTitle(editingGoal.title);
       setDescription(editingGoal.description || '');
       setCategory(editingGoal.category || 'Engineering');
-      setTargetDate(
-        editingGoal.targetDate
-          ? new Date(editingGoal.targetDate).toISOString().slice(0, 10)
-          : ''
-      );
+      setTargetDate(toLocalDateInputValue(editingGoal.targetDate));
       setProjectId(editingGoal.projectId ? String(editingGoal.projectId) : '');
       setMilestonesText('');
     } else {

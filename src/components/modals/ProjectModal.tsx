@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { lifeosApi } from '../../lib/api';
+import { toLocalDateInputValue } from '../../lib/date';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useToast } from '../../context/ToastContext';
 import type { ProjectItem } from '../../types/lifeos';
@@ -44,11 +45,7 @@ export function ProjectModal({
       setDescription(editingProject.description || '');
       setColor(editingProject.color || '#3B82F6');
       setStatus(editingProject.status || 'ACTIVE');
-      setDeadline(
-        editingProject.deadline
-          ? new Date(editingProject.deadline).toISOString().slice(0, 10)
-          : ''
-      );
+      setDeadline(toLocalDateInputValue(editingProject.deadline));
       setNotes(editingProject.notes || '');
     } else {
       setName('');

@@ -27,7 +27,7 @@ interface TasksViewProps {
 }
 
 type TaskViewTab = 'list' | 'kanban' | 'today' | 'upcoming' | 'overdue';
-type SortKey = 'dueDate' | 'priority' | 'estimatedMinutes' | 'createdAt';
+type SortKey = 'dueDate' | 'priority' | 'estimatedMinutes' | 'createdAt' | 'position';
 
 const PRIORITY_RANK: Record<TaskPriority, number> = {
   URGENT: 4,
@@ -126,6 +126,10 @@ export function TasksView({
         if (a.status === 'DONE' && b.status !== 'DONE') return 1;
         if (a.status !== 'DONE' && b.status === 'DONE') return -1;
       }
+      if (sortBy === 'position') {
+        if (a.position !== b.position) return a.position - b.position;
+        return a.id - b.id;
+      }
       if (sortBy === 'priority') {
         return PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority];
       }
@@ -173,6 +177,53 @@ export function TasksView({
     setDraggedTaskId(null);
     if (!task || task.status === targetStatus) return;
     await updateTaskOptimistic(task.id, { status: targetStatus });
+  };
+
+  const handleListReorder = async (draggedId: number, targetId: number) => {
+    if (draggedId === targetId) return;
+    const fromIndex = filteredTasks.findIndex((t) => t.id === draggedId);
+    const toIndex = filteredTasks.findIndex((t) => t.id === targetId);
+    if (fromIndex === -1 || toIndex === -1) return;
+
+    const reordered = [...filteredTasks];
+    const [moved] = reordered.splice(fromIndex, 1);
+    reordered.splice(toIndex, 0, moved);
+
+    setSortBy('position');
+
+    const prevTask = toIndex > 0 ? reordered[toIndex - 1] : null;
+    const nextTask = toIndex < reordered.length - 1 ? reordered[toIndex + 1] : null;
+
+    if (prevTask && nextTask && prevTask.position < nextTask.position - 1) {
+      const mid = Math.floor((prevTask.position + nextTask.position) / 2);
+      await updateTaskOptimistic(draggedId, { position: mid });
+      return;
+    }
+
+    if (!prevTask && nextTask && nextTask.position > 1) {
+      await updateTaskOptimistic(draggedId, { position: nextTask.position - 10 });
+      return;
+    }
+
+    if (prevTask && !nextTask) {
+      await updateTaskOptimistic(draggedId, { position: prevTask.position + 10 });
+      return;
+    }
+
+    try {
+      await Promise.all(
+        reordered.map((t, index) => {
+          const nextPos = (index + 1) * 100;
+          return t.position !== nextPos
+            ? lifeosApi.updateTask(t.id, { position: nextPos })
+            : Promise.resolve();
+        })
+      );
+      await refreshWorkspace(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to reorder tasks', 'error');
+      await refreshWorkspace(true);
+    }
   };
 
   return (
@@ -271,6 +322,7 @@ export function TasksView({
             <option value="priority">Sort: Priority</option>
             <option value="estimatedMinutes">Sort: Duration</option>
             <option value="createdAt">Sort: Newest</option>
+            <option value="position">Sort: Manual</option>
           </select>
         </div>
       </div>
@@ -440,12 +492,9 @@ export function TasksView({
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={async () => {
                     if (!draggedTaskId || draggedTaskId === task.id) return;
-                    const dragged = tasks.find((t) => t.id === draggedTaskId);
+                    const draggedId = draggedTaskId;
                     setDraggedTaskId(null);
-                    if (!dragged) return;
-                    await updateTaskOptimistic(dragged.id, {
-                      position: task.position,
-                    });
+                    await handleListReorder(draggedId, task.id);
                   }}
                   className={`group px-3 py-2.5 -mx-3 rounded-xl flex items-center justify-between gap-3 transition-colors ${
                     isSelected
