@@ -1,0 +1,8 @@
+{
+  "name": "Vector",
+  "description": "A personal operating system uniting tasks, projects, goals, calendar, analytics, and an intelligent AI command center.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
