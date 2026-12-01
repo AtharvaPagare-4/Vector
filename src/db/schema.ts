@@ -1,12 +1,14 @@
 import { relations } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -48,7 +50,9 @@ export const projects = pgTable('projects', {
   notes: text('notes').default('').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('projects_user_id_idx').on(table.userId),
+]);
 
 export const projectMembers = pgTable('project_members', {
   id: serial('id').primaryKey(),
@@ -78,7 +82,9 @@ export const goals = pgTable('goals', {
   status: text('status').default('ACTIVE').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('goals_user_id_idx').on(table.userId),
+]);
 
 export const goalMilestones = pgTable('goal_milestones', {
   id: serial('id').primaryKey(),
@@ -118,7 +124,12 @@ export const tasks = pgTable('tasks', {
   completedAt: timestamp('completed_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('tasks_user_id_idx').on(table.userId),
+  index('tasks_due_date_idx').on(table.dueDate),
+  index('tasks_status_idx').on(table.status),
+  index('tasks_goal_id_idx').on(table.goalId),
+]);
 
 export const tags = pgTable('tags', {
   id: serial('id').primaryKey(),
@@ -137,7 +148,10 @@ export const taskTags = pgTable('task_tags', {
   tagId: integer('tag_id')
     .references(() => tags.id, { onDelete: 'cascade' })
     .notNull(),
-});
+}, (table) => [
+  index('task_tags_task_id_idx').on(table.taskId),
+  index('task_tags_tag_id_idx').on(table.tagId),
+]);
 
 export const calendarEvents = pgTable('calendar_events', {
   id: serial('id').primaryKey(),
@@ -154,7 +168,57 @@ export const calendarEvents = pgTable('calendar_events', {
   externalId: text('external_id'),
   color: text('color').default('#3B82F6').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('calendar_events_user_id_idx').on(table.userId),
+]);
+
+export const calendarConnections = pgTable('calendar_connections', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  provider: text('provider').notNull(),
+  accountEmail: text('account_email').default('').notNull(),
+  refreshTokenEnc: text('refresh_token_enc').notNull(),
+  scopes: text('scopes').default('').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('calendar_connections_user_provider_idx').on(table.userId, table.provider),
+]);
+
+export const timeEntries = pgTable('time_entries', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  taskId: integer('task_id')
+    .references(() => tasks.id, { onDelete: 'cascade' })
+    .notNull(),
+  startedAt: timestamp('started_at').notNull(),
+  endedAt: timestamp('ended_at'),
+  minutes: integer('minutes'),
+  source: text('source').default('focus').notNull(),
+}, (table) => [
+  index('time_entries_user_id_idx').on(table.userId),
+  index('time_entries_task_id_idx').on(table.taskId),
+]);
+
+export const notifications = pgTable('notifications', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  kind: text('kind').notNull(),
+  title: text('title').notNull(),
+  body: text('body').default('').notNull(),
+  entityType: text('entity_type'),
+  entityId: integer('entity_id'),
+  readAt: timestamp('read_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  index('notifications_user_id_idx').on(table.userId),
+  index('notifications_read_at_idx').on(table.readAt),
+]);
 
 export const activityLog = pgTable('activity_log', {
   id: serial('id').primaryKey(),
@@ -167,7 +231,9 @@ export const activityLog = pgTable('activity_log', {
   summary: text('summary').notNull(),
   metadata: jsonb('metadata'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('activity_log_user_id_idx').on(table.userId),
+]);
 
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({

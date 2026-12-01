@@ -4,7 +4,7 @@ overview: Vector is a React 19 + Vite 8 SPA served by an Express server, with Fi
 todos:
   - id: phase-1-stabilize
     content: Fix env docs, TypeScript strictness, and a production server start path that can run the existing Express app.
-    status: pending
+    status: in_progress
   - id: phase-2-database
     content: Generate and apply Drizzle migrations, add indexes, fail fast on missing SQL env, and make the demo seed explicit.
     status: pending

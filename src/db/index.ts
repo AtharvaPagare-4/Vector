@@ -6,13 +6,21 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`${name} must be set. Copy .env.example to .env and fill in Postgres credentials.`);
+  }
+  return value;
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
-      host: process.env.SQL_HOST,
-      user: process.env.SQL_USER,
-      password: process.env.SQL_PASSWORD,
-      database: process.env.SQL_DB_NAME,
+      host: requireEnv('SQL_HOST'),
+      user: requireEnv('SQL_USER'),
+      password: requireEnv('SQL_PASSWORD'),
+      database: requireEnv('SQL_DB_NAME'),
       max: 10,
       connectionTimeoutMillis: 15000,
     });
