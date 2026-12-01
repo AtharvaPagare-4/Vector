@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
+import { aiRateLimit } from './src/server/rateLimit.ts';
 import {
   addGoalMilestone,
   bulkUpdateUserTasks,
@@ -612,7 +613,7 @@ app.get('/api/activity', requireAuth, async (req: AuthRequest, res: Response) =>
 });
 
 // AI Endpoints (Server-Side Gemini)
-app.post('/api/ai/briefing', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/ai/briefing', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const profile = await getUserProfile(req.dbUser!.id);
     const displayName = profile?.displayName || 'there';
@@ -626,7 +627,7 @@ app.post('/api/ai/briefing', requireAuth, async (req: AuthRequest, res: Response
   }
 });
 
-app.post('/api/ai/recommend-now', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/ai/recommend-now', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const nowIso =
       typeof req.body?.nowIso === 'string' ? req.body.nowIso : new Date().toISOString();
@@ -638,7 +639,7 @@ app.post('/api/ai/recommend-now', requireAuth, async (req: AuthRequest, res: Res
   }
 });
 
-app.post('/api/ai/parse-command', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/ai/parse-command', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const input = typeof req.body?.input === 'string' ? req.body.input.trim() : '';
     if (!input) {
@@ -659,7 +660,7 @@ app.post('/api/ai/parse-command', requireAuth, async (req: AuthRequest, res: Res
   }
 });
 
-app.post('/api/ai/execute-plan', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/ai/execute-plan', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const plan = req.body?.plan as ParsedNaturalLanguagePlan | undefined;
     if (!plan || !Array.isArray(plan.actions)) {
@@ -731,7 +732,7 @@ app.post('/api/ai/execute-plan', requireAuth, async (req: AuthRequest, res: Resp
   }
 });
 
-app.post('/api/ai/chat', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/ai/chat', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     if (messages.length === 0) {

@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { getOrCreateUser } from '../db/users.ts';
+import { readBearerToken } from '../server/authz.ts';
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
@@ -18,13 +19,13 @@ export const requireAuth = async (
   res: Response,
   next: NextFunction
 ) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const token = readBearerToken(req.headers.authorization);
+
+  if (!token) {
     res.status(401).json({ error: 'Unauthorized: Missing bearer token' });
     return;
   }
 
-  const token = authHeader.split('Bearer ')[1];
   try {
     const decodedToken = await adminAuth.verifyIdToken(token);
     req.user = decodedToken;
@@ -35,6 +36,7 @@ export const requireAuth = async (
       typeof decodedToken.name === 'string' ? decodedToken.name : undefined,
       typeof decodedToken.picture === 'string' ? decodedToken.picture : undefined
     );
+
     req.dbUser = dbUser;
     next();
   } catch (error) {
