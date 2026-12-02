@@ -45,7 +45,8 @@ export function AssistantView() {
       setSending(true);
 
       const nextMessages: ChatTurnMessage[] = [
-        ...messagesRef.current,
+        ...messagesRef.current.slice(0, 1),
+        ...messagesRef.current.slice(1).slice(-98),
         { role: 'user', content: trimmed },
       ];
       setMessages(nextMessages);
@@ -54,12 +55,14 @@ export function AssistantView() {
       try {
         const apiMessages = nextMessages
           .filter((_, idx) => idx > 0)
+          .slice(-30)
           .map((m) => ({ role: m.role, content: m.content }));
 
         const res = await lifeosApi.chatAi(apiMessages);
 
         setMessages((prev) => [
-          ...prev,
+          ...prev.slice(0, 1),
+          ...prev.slice(1).slice(-98),
           {
             role: 'assistant',
             content: res.reply,
@@ -74,7 +77,8 @@ export function AssistantView() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'AI request failed';
         setMessages((prev) => [
-          ...prev,
+          ...prev.slice(0, 1),
+          ...prev.slice(1).slice(-98),
           {
             role: 'assistant',
             content: `Unable to complete request: ${msg}`,
@@ -200,6 +204,7 @@ export function AssistantView() {
           <input
             type="text"
             value={input}
+            maxLength={4000}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask about priorities, plan your evening, or create and update tasks..."
             className="flex-1 h-9 bg-transparent text-[14px] text-zinc-900 dark:text-[#ECEEF2] placeholder:text-zinc-400 dark:placeholder:text-[#5F6675] focus:outline-none"

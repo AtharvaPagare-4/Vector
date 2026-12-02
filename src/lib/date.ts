@@ -5,8 +5,45 @@ export function getTimeGreeting(date = new Date()): string {
   return 'Good evening';
 }
 
+export function toIsoInTimezone(date: Date, timezone: string): string {
+  if (Number.isNaN(date.getTime())) return '';
+  const options: Intl.DateTimeFormatOptions = {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  };
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-CA', options).formatToParts(date);
+  } catch {
+    return date.toISOString();
+  }
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const localTimestamp = `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}:${values.second}`;
+  const localAsUtc = Date.UTC(
+    Number(values.year),
+    Number(values.month) - 1,
+    Number(values.day),
+    Number(values.hour),
+    Number(values.minute),
+    Number(values.second)
+  );
+  const offsetMinutes = Math.round((localAsUtc - date.getTime()) / 60000);
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const absoluteOffset = Math.abs(offsetMinutes);
+  const offsetHours = String(Math.floor(absoluteOffset / 60)).padStart(2, '0');
+  const offsetRemainder = String(absoluteOffset % 60).padStart(2, '0');
+  return `${localTimestamp}${sign}${offsetHours}:${offsetRemainder}`;
+}
+
 export function formatDuration(minutes: number | null | undefined): string {
-  if (!minutes || minutes <= 0) return '15m';
+  if (minutes == null || !Number.isFinite(minutes)) return '—';
+  if (minutes <= 0) return '0m';
   if (minutes < 60) return `${minutes}m`;
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;

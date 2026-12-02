@@ -165,10 +165,10 @@ export function SettingsView() {
           <label className="flex items-center justify-between gap-4 cursor-pointer">
             <div>
               <div className="text-[13.5px] font-medium text-zinc-900 dark:text-[#ECEEF2]">
-                Deadline &amp; Reminder Alerts
+                In-app action notifications
               </div>
               <div className="text-xs text-zinc-500 dark:text-[#8B92A0] mt-0.5">
-                Show in-app toast notifications for completed actions and reminders.
+                Show success and status messages after workspace actions. Errors remain visible.
               </div>
             </div>
             <input

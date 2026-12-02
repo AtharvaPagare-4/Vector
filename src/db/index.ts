@@ -23,6 +23,9 @@ export const createPool = () => {
       database: requireEnv('SQL_DB_NAME'),
       max: 10,
       connectionTimeoutMillis: 15000,
+      ssl: process.env.SQL_SSL === 'true'
+        ? { rejectUnauthorized: process.env.SQL_SSL_REJECT_UNAUTHORIZED !== 'false' }
+        : false,
     });
 
     global._postgresPool.on('error', (err) => {

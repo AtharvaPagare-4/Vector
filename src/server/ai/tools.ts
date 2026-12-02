@@ -322,7 +322,7 @@ export async function executeLifeOSTool(
 
     case 'update_task': {
       const taskId = Number(args.taskId);
-      if (!Number.isFinite(taskId)) {
+      if (!Number.isInteger(taskId) || taskId <= 0) {
         return {
           result: { error: 'Valid numeric taskId is required' },
           actionRecord: { tool: 'update_task', summary: 'Invalid taskId', mutated: false },
@@ -429,7 +429,9 @@ export async function executeLifeOSTool(
       const updated = await updateUserProject(userId, projectId, {
         name: typeof args.name === 'string' ? args.name : undefined,
         description: typeof args.description === 'string' ? args.description : undefined,
-        status: typeof args.status === 'string' ? args.status : undefined,
+        status: ['ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED'].includes(String(args.status))
+          ? String(args.status)
+          : undefined,
         deadline:
           typeof args.deadline === 'string' && args.deadline ? args.deadline : undefined,
         notes: typeof args.notes === 'string' ? args.notes : undefined,
@@ -483,14 +485,20 @@ export async function executeLifeOSTool(
     }
 
     case 'create_calendar_event': {
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
       const startTime = String(args.startTime || '');
       const endTime = String(args.endTime || '');
       const startParsed = new Date(startTime);
       const endParsed = new Date(endTime);
-      if (Number.isNaN(startParsed.getTime()) || Number.isNaN(endParsed.getTime())) {
+      if (
+        !title ||
+        title.length > 200 ||
+        Number.isNaN(startParsed.getTime()) ||
+        Number.isNaN(endParsed.getTime())
+      ) {
         return {
-          result: { error: 'Valid ISO 8601 startTime and endTime are required' },
-          actionRecord: { tool: 'create_calendar_event', summary: 'Invalid event times', mutated: false },
+          result: { error: 'A title and valid ISO 8601 startTime and endTime are required' },
+          actionRecord: { tool: 'create_calendar_event', summary: 'Invalid event input', mutated: false },
         };
       }
       const safeEnd =
@@ -498,8 +506,9 @@ export async function executeLifeOSTool(
           ? new Date(startParsed.getTime() + 60 * 60000).toISOString()
           : endTime;
       const created = await createCalendarEventRaw(userId, {
-        title: String(args.title || 'Focus Block'),
-        description: typeof args.description === 'string' ? args.description : '',
+        title,
+        description:
+          typeof args.description === 'string' ? args.description.slice(0, 5000) : '',
         startTime,
         endTime: safeEnd,
         location: typeof args.location === 'string' ? args.location : '',

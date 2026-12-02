@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   activityLog,
@@ -11,6 +11,7 @@ import {
   tags,
   tasks,
   taskTags,
+  timeEntries,
 } from '../../db/schema.ts';
 
 export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
@@ -178,12 +179,19 @@ export async function listUserTags(userId: number) {
   }
 }
 
-async function syncTaskTags(userId: number, taskId: number, tagNames: string[]) {
-  await db.delete(taskTags).where(eq(taskTags.taskId, taskId));
+type TagDatabaseExecutor = Pick<typeof db, 'delete' | 'select' | 'insert'>;
+
+async function syncTaskTags(
+  userId: number,
+  taskId: number,
+  tagNames: string[],
+  executor: TagDatabaseExecutor = db
+) {
+  await executor.delete(taskTags).where(eq(taskTags.taskId, taskId));
   const cleaned = [...new Set(tagNames.map((t) => t.trim()).filter(Boolean))];
   if (cleaned.length === 0) return;
 
-  const existingTags = await db.select().from(tags).where(eq(tags.userId, userId));
+  const existingTags = await executor.select().from(tags).where(eq(tags.userId, userId));
   const existingMap = new Map(existingTags.map((t) => [t.name.toLowerCase(), t]));
 
   const tagIds: number[] = [];
@@ -192,7 +200,7 @@ async function syncTaskTags(userId: number, taskId: number, tagNames: string[]) 
     if (found) {
       tagIds.push(found.id);
     } else {
-      const [created] = await db
+      const [created] = await executor
         .insert(tags)
         .values({ userId, name, color: '#64748B' })
         .returning();
@@ -201,7 +209,7 @@ async function syncTaskTags(userId: number, taskId: number, tagNames: string[]) 
   }
 
   if (tagIds.length > 0) {
-    await db
+    await executor
       .insert(taskTags)
       .values(tagIds.map((tagId) => ({ taskId, tagId })));
   }
@@ -255,28 +263,31 @@ export async function createUserTask(userId: number, input: CreateTaskInput) {
     ]);
     const estimated = Number(input.estimatedMinutes ?? 30);
 
-    const [created] = await db
-      .insert(tasks)
-      .values({
-        userId,
-        title: input.title.trim(),
-        description: input.description?.trim() ?? '',
-        status,
-        priority: input.priority ?? 'MEDIUM',
-        dueDate: parseOptionalDate(input.dueDate),
-        scheduledStart: parseOptionalDate(input.scheduledStart),
-        estimatedMinutes: Math.max(5, Math.min(600, Number.isFinite(estimated) ? estimated : 30)),
-        actualMinutes: input.actualMinutes ?? null,
-        projectId: validProjectId,
-        goalId: validGoalId,
-        notes: input.notes ?? '',
-        completedAt: status === 'DONE' ? new Date() : null,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [task] = await tx
+        .insert(tasks)
+        .values({
+          userId,
+          title: input.title.trim(),
+          description: input.description?.trim() ?? '',
+          status,
+          priority: input.priority ?? 'MEDIUM',
+          dueDate: parseOptionalDate(input.dueDate),
+          scheduledStart: parseOptionalDate(input.scheduledStart),
+          estimatedMinutes: Math.max(5, Math.min(600, Number.isFinite(estimated) ? estimated : 30)),
+          actualMinutes: input.actualMinutes ?? null,
+          projectId: validProjectId,
+          goalId: validGoalId,
+          notes: input.notes ?? '',
+          completedAt: status === 'DONE' ? new Date() : null,
+        })
+        .returning();
 
-    if (input.tagNames && input.tagNames.length > 0) {
-      await syncTaskTags(userId, created.id, input.tagNames);
-    }
+      if (input.tagNames && input.tagNames.length > 0) {
+        await syncTaskTags(userId, task.id, input.tagNames, tx);
+      }
+      return task;
+    });
 
     await logUserActivity(userId, 'task', created.id, 'task_created', `Created task "${created.title}"`, {
       projectId: created.projectId,
@@ -352,15 +363,19 @@ export async function updateUserTask(
       updateValues.position = input.position;
     }
 
-    const [updated] = await db
-      .update(tasks)
-      .set(updateValues)
-      .where(and(eq(tasks.id, taskId), eq(tasks.userId, userId)))
-      .returning();
-
-    if (input.tagNames !== undefined) {
-      await syncTaskTags(userId, taskId, input.tagNames);
-    }
+    const updated = await db.transaction(async (tx) => {
+      const [task] = await tx
+        .update(tasks)
+        .set(updateValues)
+        .where(and(eq(tasks.id, taskId), eq(tasks.userId, userId)))
+        .returning();
+      if (!task) return null;
+      if (input.tagNames !== undefined) {
+        await syncTaskTags(userId, taskId, input.tagNames, tx);
+      }
+      return task;
+    });
+    if (!updated) return null;
 
     if (input.status === 'DONE' && existing.status !== 'DONE') {
       await logUserActivity(userId, 'task', taskId, 'task_completed', `Completed "${updated.title}"`, {
@@ -489,24 +504,27 @@ export async function createUserProject(
   }
 ) {
   try {
-    const [created] = await db
-      .insert(projects)
-      .values({
-        userId,
-        name: input.name.trim(),
-        description: input.description?.trim() ?? '',
-        icon: input.icon ?? 'folder',
-        color: input.color ?? '#3B82F6',
-        status: input.status ?? 'ACTIVE',
-        deadline: parseOptionalDate(input.deadline),
-        notes: input.notes ?? '',
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [project] = await tx
+        .insert(projects)
+        .values({
+          userId,
+          name: input.name.trim(),
+          description: input.description?.trim() ?? '',
+          icon: input.icon ?? 'folder',
+          color: input.color ?? '#3B82F6',
+          status: input.status ?? 'ACTIVE',
+          deadline: parseOptionalDate(input.deadline),
+          notes: input.notes ?? '',
+        })
+        .returning();
 
-    await db.insert(projectMembers).values({
-      projectId: created.id,
-      userId,
-      role: 'OWNER',
+      await tx.insert(projectMembers).values({
+        projectId: project.id,
+        userId,
+        role: 'OWNER',
+      });
+      return project;
     });
 
     await logUserActivity(
@@ -661,25 +679,25 @@ export async function createUserGoal(
 ) {
   try {
     const validProjectId = await resolveOwnedProjectId(userId, input.projectId);
-    const [created] = await db
-      .insert(goals)
-      .values({
-        userId,
-        title: input.title.trim(),
-        description: input.description?.trim() ?? '',
-        category: input.category?.trim() || 'Personal',
-        targetDate: parseOptionalDate(input.targetDate),
-        progress: Math.max(0, Math.min(100, Number(input.progress ?? 0))),
-        projectId: validProjectId,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [goal] = await tx
+        .insert(goals)
+        .values({
+          userId,
+          title: input.title.trim(),
+          description: input.description?.trim() ?? '',
+          category: input.category?.trim() || 'Personal',
+          targetDate: parseOptionalDate(input.targetDate),
+          progress: Math.max(0, Math.min(100, Number(input.progress ?? 0))),
+          projectId: validProjectId,
+        })
+        .returning();
 
-    if (input.milestones && input.milestones.length > 0) {
-      const cleaned = input.milestones.map((m) => m.trim()).filter(Boolean);
+      const cleaned = input.milestones?.map((m) => m.trim()).filter(Boolean) ?? [];
       if (cleaned.length > 0) {
-        await db.insert(goalMilestones).values(
+        await tx.insert(goalMilestones).values(
           cleaned.map((title, idx) => ({
-            goalId: created.id,
+            goalId: goal.id,
             userId,
             title,
             completed: false,
@@ -687,7 +705,8 @@ export async function createUserGoal(
           }))
         );
       }
-    }
+      return goal;
+    });
 
     await logUserActivity(userId, 'goal', created.id, 'goal_created', `Created goal "${created.title}"`);
     const all = await listUserGoals(userId);
@@ -914,36 +933,47 @@ export async function updateCalendarEventRaw(
   }
 ) {
   try {
-    const setValues: Partial<typeof calendarEvents.$inferInsert> = {};
-    if (input.title !== undefined && input.title.trim()) setValues.title = input.title.trim();
-    if (input.description !== undefined) setValues.description = input.description;
-    if (input.startTime !== undefined) {
-      const start = parseOptionalDate(input.startTime);
-      if (start) setValues.startTime = start;
-    }
-    if (input.endTime !== undefined) {
-      const end = parseOptionalDate(input.endTime);
-      if (end) setValues.endTime = end;
-    }
-    if (input.allDay !== undefined) setValues.allDay = input.allDay;
-    if (input.location !== undefined) setValues.location = input.location;
-    if (input.color !== undefined) setValues.color = input.color;
-
-    if (Object.keys(setValues).length === 0) {
-      const existing = await db
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx
         .select()
         .from(calendarEvents)
         .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)))
         .limit(1);
-      return existing[0] ?? null;
-    }
+      if (!existing) return null;
 
-    const [updated] = await db
-      .update(calendarEvents)
-      .set(setValues)
-      .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)))
-      .returning();
-    return updated ?? null;
+      const start = input.startTime === undefined
+        ? existing.startTime
+        : parseOptionalDate(input.startTime);
+      const end = input.endTime === undefined
+        ? existing.endTime
+        : parseOptionalDate(input.endTime);
+      if (!start || !end) {
+        throw new Error('Valid startTime and endTime are required.');
+      }
+      if (end.getTime() <= start.getTime()) {
+        throw new Error('Event end time must be after start time.');
+      }
+
+      const setValues: Partial<typeof calendarEvents.$inferInsert> = {
+        startTime: start,
+        endTime: end,
+      };
+      if (input.title !== undefined) {
+        if (!input.title.trim()) throw new Error('Event title is required.');
+        setValues.title = input.title.trim();
+      }
+      if (input.description !== undefined) setValues.description = input.description;
+      if (input.allDay !== undefined) setValues.allDay = input.allDay;
+      if (input.location !== undefined) setValues.location = input.location;
+      if (input.color !== undefined) setValues.color = input.color;
+
+      const [updated] = await tx
+        .update(calendarEvents)
+        .set(setValues)
+        .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)))
+        .returning();
+      return updated ?? null;
+    });
   } catch (error) {
     console.error('Failed to update calendar event:', error);
     throw new Error('Failed to update calendar event.', { cause: error });
@@ -960,6 +990,62 @@ export async function deleteCalendarEventRaw(userId: number, eventId: number) {
   } catch (error) {
     console.error('Failed to delete calendar event:', error);
     throw new Error('Failed to delete calendar event.', { cause: error });
+  }
+}
+
+export async function recordTaskFocusSession(
+  userId: number,
+  taskId: number,
+  minutes: number,
+  startedAt: Date,
+  endedAt: Date,
+  markDone: boolean
+) {
+  try {
+    const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.userId, userId)))
+        .limit(1);
+      if (!existing) return null;
+
+      const [task] = await tx
+        .update(tasks)
+        .set({
+          actualMinutes: (existing.actualMinutes ?? 0) + minutes,
+          status: markDone ? 'DONE' : existing.status,
+          completedAt: markDone ? new Date() : existing.completedAt,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(tasks.id, taskId), eq(tasks.userId, userId)))
+        .returning();
+
+      await tx.insert(timeEntries).values({
+        userId,
+        taskId,
+        startedAt,
+        endedAt,
+        minutes,
+        source: 'focus',
+      });
+      return task;
+    });
+
+    if (updated && markDone) {
+      await logUserActivity(
+        userId,
+        'task',
+        taskId,
+        'task_completed',
+        `Completed "${updated.title}"`,
+        { actualMinutes: updated.actualMinutes }
+      );
+    }
+    return updated ?? null;
+  } catch (error) {
+    console.error('Failed to record focus session:', error);
+    throw new Error('Failed to save focus session.', { cause: error });
   }
 }
 
@@ -991,8 +1077,12 @@ export async function getAnalyticsSummary(userId: number) {
     const completionRate =
       totalTasks === 0 ? 0 : Math.round((completedTasks.length / totalTasks) * 100);
 
-    const focusedMinutesWeek = completedThisWeek.reduce(
-      (acc, t) => acc + (t.actualMinutes ?? t.estimatedMinutes ?? 30),
+    const focusEntries = await db
+      .select({ minutes: timeEntries.minutes })
+      .from(timeEntries)
+      .where(and(eq(timeEntries.userId, userId), gte(timeEntries.startedAt, weekAgo)));
+    const focusedMinutesWeek = focusEntries.reduce(
+      (acc, entry) => acc + (entry.minutes ?? 0),
       0
     );
 

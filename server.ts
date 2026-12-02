@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import { sql } from 'drizzle-orm';
+import { db } from './src/db/index.ts';
+import { toIsoInTimezone } from './src/lib/date.ts';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
@@ -21,6 +24,7 @@ import {
   listUserProjects,
   listUserTags,
   listUserTasks,
+  recordTaskFocusSession,
   type TaskPriority,
   type TaskStatus,
   toggleGoalMilestone,
@@ -36,6 +40,7 @@ import {
 import {
   aiProvider,
   formatGeminiError,
+  type ChatTurnMessage,
   type ParsedNaturalLanguagePlan,
 } from './src/server/ai/provider.ts';
 
@@ -43,11 +48,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 
 // Health check
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, service: 'lifeos' });
+app.get('/api/health', async (_req: Request, res: Response) => {
+  try {
+    await db.execute(sql`SELECT 1`);
+    res.json({ ok: true, service: 'lifeos' });
+  } catch {
+    res.status(503).json({ ok: false, service: 'lifeos' });
+  }
 });
 
 // Helper to parse numeric route param safely
@@ -55,6 +73,38 @@ function parseId(raw: string | string[] | undefined): number | null {
   const val = Array.isArray(raw) ? raw[0] : raw;
   const num = Number(val);
   return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function isValidOptionalDate(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    value === '' ||
+    (typeof value === 'string' && !Number.isNaN(new Date(value).getTime()))
+  );
+}
+
+function isOptionalPositiveId(value: unknown): boolean {
+  return value === undefined || value === null || (
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  );
+}
+
+function isValidTagNames(value: unknown): boolean {
+  return value === undefined || (
+    Array.isArray(value) &&
+    value.length <= 30 &&
+    value.every((tag) => typeof tag === 'string' && tag.trim().length <= 50)
+  );
+}
+
+function isOptionalText(value: unknown, maxLength: number): boolean {
+  return value === undefined || (typeof value === 'string' && value.length <= maxLength);
+}
+
+async function getUserNowIso(userId: number): Promise<string> {
+  const profile = await getUserProfile(userId);
+  return toIsoInTimezone(new Date(), profile?.timezone || 'UTC');
 }
 
 // Bootstrap workspace data in one round-trip
@@ -121,6 +171,36 @@ app.get('/api/profile', requireAuth, async (req: AuthRequest, res: Response) => 
 app.patch('/api/profile', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const body = req.body ?? {};
+    if (
+      (body.displayName !== undefined &&
+        (typeof body.displayName !== 'string' || body.displayName.trim().length > 80)) ||
+      (body.timezone !== undefined &&
+        (typeof body.timezone !== 'string' || body.timezone.trim().length > 80)) ||
+      (body.theme !== undefined && !['dark', 'light', 'system'].includes(body.theme)) ||
+      (body.workdayStart !== undefined &&
+        (typeof body.workdayStart !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.workdayStart))) ||
+      (body.workdayEnd !== undefined &&
+        (typeof body.workdayEnd !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.workdayEnd)))
+    ) {
+      res.status(400).json({ error: 'Invalid profile settings.' });
+      return;
+    }
+    if (body.timezone !== undefined) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: body.timezone }).format();
+      } catch {
+        res.status(400).json({ error: 'Timezone must be a valid IANA timezone.' });
+        return;
+      }
+    }
+    if (
+      body.workdayStart !== undefined &&
+      body.workdayEnd !== undefined &&
+      body.workdayStart === body.workdayEnd
+    ) {
+      res.status(400).json({ error: 'Workday start and end must be different.' });
+      return;
+    }
     const updates: Record<string, unknown> = {};
     if (typeof body.displayName === 'string' && body.displayName.trim()) {
       updates.displayName = body.displayName.trim().slice(0, 80);
@@ -158,8 +238,26 @@ app.get('/api/tasks', requireAuth, async (req: AuthRequest, res: Response) => {
 app.post('/api/tasks', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const body = req.body ?? {};
-    if (typeof body.title !== 'string' || !body.title.trim()) {
-      res.status(400).json({ error: 'Task title is required.' });
+    if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > 200) {
+      res.status(400).json({ error: 'Task title is required and must be 200 characters or fewer.' });
+      return;
+    }
+    if (
+      !isValidOptionalDate(body.dueDate) ||
+      !isValidOptionalDate(body.scheduledStart) ||
+      !['TODO', 'IN_PROGRESS', 'DONE'].includes(body.status ?? 'TODO') ||
+      !['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(body.priority ?? 'MEDIUM') ||
+      (body.estimatedMinutes !== undefined && !Number.isSafeInteger(body.estimatedMinutes)) ||
+      (body.actualMinutes !== undefined &&
+        body.actualMinutes !== null &&
+        (!Number.isSafeInteger(body.actualMinutes) || body.actualMinutes < 0 || body.actualMinutes > 100000)) ||
+      !isOptionalPositiveId(body.projectId) ||
+      !isOptionalPositiveId(body.goalId) ||
+      !isValidTagNames(body.tagNames) ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.notes, 20000)
+    ) {
+      res.status(400).json({ error: 'Task fields contain an invalid value.' });
       return;
     }
     const created = await createUserTask(req.dbUser!.id, {
@@ -190,14 +288,25 @@ app.post('/api/tasks', requireAuth, async (req: AuthRequest, res: Response) => {
 app.post('/api/tasks/bulk', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const body = req.body ?? {};
-    if (!Array.isArray(body.taskIds)) {
-      res.status(400).json({ error: 'taskIds array is required.' });
+    if (
+      !Array.isArray(body.taskIds) ||
+      body.taskIds.length > 500 ||
+      !body.taskIds.every((id: unknown) => Number.isSafeInteger(id) && Number(id) > 0)
+    ) {
+      res.status(400).json({ error: 'taskIds must contain up to 500 positive integer IDs.' });
       return;
     }
-    const ids = body.taskIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
+    const ids = [...new Set(body.taskIds as number[])];
     const action = body.action;
     if (!['COMPLETE', 'REOPEN', 'DELETE', 'SET_PRIORITY'].includes(action)) {
       res.status(400).json({ error: 'Invalid bulk action.' });
+      return;
+    }
+    if (
+      action === 'SET_PRIORITY' &&
+      !['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(body.priority)
+    ) {
+      res.status(400).json({ error: 'A valid priority is required for SET_PRIORITY.' });
       return;
     }
     const result = await bulkUpdateUserTasks(req.dbUser!.id, ids, action, body.priority);
@@ -216,6 +325,25 @@ app.patch('/api/tasks/:id', requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
     const body = req.body ?? {};
+    if (
+      !isValidOptionalDate(body.dueDate) ||
+      !isValidOptionalDate(body.scheduledStart) ||
+      (body.status !== undefined && !['TODO', 'IN_PROGRESS', 'DONE'].includes(body.status)) ||
+      (body.priority !== undefined && !['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(body.priority)) ||
+      (body.estimatedMinutes !== undefined && !Number.isSafeInteger(body.estimatedMinutes)) ||
+      (body.actualMinutes !== undefined &&
+        body.actualMinutes !== null &&
+        (!Number.isSafeInteger(body.actualMinutes) || body.actualMinutes < 0 || body.actualMinutes > 100000)) ||
+      (body.projectId !== undefined && !isOptionalPositiveId(body.projectId)) ||
+      (body.goalId !== undefined && !isOptionalPositiveId(body.goalId)) ||
+      !isValidTagNames(body.tagNames) ||
+      !isOptionalText(body.title, 200) ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.notes, 20000)
+    ) {
+      res.status(400).json({ error: 'Task fields contain an invalid value.' });
+      return;
+    }
     const updated = await updateUserTask(req.dbUser!.id, taskId, {
       title: typeof body.title === 'string' ? body.title : undefined,
       description: typeof body.description === 'string' ? body.description : undefined,
@@ -245,6 +373,54 @@ app.patch('/api/tasks/:id', requireAuth, async (req: AuthRequest, res: Response)
     res.json({ task: updated });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to update task';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/tasks/:id/focus-sessions', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const taskId = parseId(req.params.id);
+    const body = req.body ?? {};
+    if (
+      !taskId ||
+      !Number.isInteger(body.minutes) ||
+      body.minutes < 1 ||
+      body.minutes > 1440 ||
+      typeof body.startedAt !== 'string' ||
+      typeof body.endedAt !== 'string' ||
+      !isValidOptionalDate(body.startedAt) ||
+      !isValidOptionalDate(body.endedAt) ||
+      (body.markDone !== undefined && typeof body.markDone !== 'boolean')
+    ) {
+      res.status(400).json({ error: 'A valid focus session is required.' });
+      return;
+    }
+    const startedAt = new Date(body.startedAt);
+    const endedAt = new Date(body.endedAt);
+    if (
+      Number.isNaN(startedAt.getTime()) ||
+      Number.isNaN(endedAt.getTime()) ||
+      endedAt.getTime() <= startedAt.getTime()
+    ) {
+      res.status(400).json({ error: 'Focus session end time must be after its start time.' });
+      return;
+    }
+
+    const task = await recordTaskFocusSession(
+      req.dbUser!.id,
+      taskId,
+      body.minutes,
+      startedAt,
+      endedAt,
+      body.markDone === true
+    );
+    if (!task) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ task });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to save focus session';
     res.status(500).json({ error: message });
   }
 });
@@ -282,8 +458,17 @@ app.get('/api/projects', requireAuth, async (req: AuthRequest, res: Response) =>
 app.post('/api/projects', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const body = req.body ?? {};
-    if (typeof body.name !== 'string' || !body.name.trim()) {
-      res.status(400).json({ error: 'Project name is required.' });
+    if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 200) {
+      res.status(400).json({ error: 'Project name is required and must be 200 characters or fewer.' });
+      return;
+    }
+    if (
+      !isValidOptionalDate(body.deadline) ||
+      !['ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED'].includes(body.status ?? 'ACTIVE') ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.notes, 20000)
+    ) {
+      res.status(400).json({ error: 'Project fields contain an invalid value.' });
       return;
     }
     const created = await createUserProject(req.dbUser!.id, {
@@ -310,6 +495,16 @@ app.patch('/api/projects/:id', requireAuth, async (req: AuthRequest, res: Respon
       return;
     }
     const body = req.body ?? {};
+    if (
+      !isValidOptionalDate(body.deadline) ||
+      (body.status !== undefined && !['ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED'].includes(body.status)) ||
+      !isOptionalText(body.name, 200) ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.notes, 20000)
+    ) {
+      res.status(400).json({ error: 'Project fields contain an invalid value.' });
+      return;
+    }
     const updated = await updateUserProject(req.dbUser!.id, projectId, {
       name: typeof body.name === 'string' ? body.name : undefined,
       description: typeof body.description === 'string' ? body.description : undefined,
@@ -363,8 +558,25 @@ app.get('/api/goals', requireAuth, async (req: AuthRequest, res: Response) => {
 app.post('/api/goals', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const body = req.body ?? {};
-    if (typeof body.title !== 'string' || !body.title.trim()) {
-      res.status(400).json({ error: 'Goal title is required.' });
+    if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > 200) {
+      res.status(400).json({ error: 'Goal title is required and must be 200 characters or fewer.' });
+      return;
+    }
+    if (
+      !isValidOptionalDate(body.targetDate) ||
+      (body.progress !== undefined &&
+        (!Number.isInteger(body.progress) || body.progress < 0 || body.progress > 100)) ||
+      !isOptionalPositiveId(body.projectId) ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.category, 100) ||
+      (body.milestones !== undefined &&
+        (!Array.isArray(body.milestones) ||
+          body.milestones.length > 100 ||
+          !body.milestones.every((milestone: unknown) =>
+            typeof milestone === 'string' && milestone.trim().length <= 200
+          )))
+    ) {
+      res.status(400).json({ error: 'Goal fields contain an invalid value.' });
       return;
     }
     const created = await createUserGoal(req.dbUser!.id, {
@@ -393,6 +605,19 @@ app.patch('/api/goals/:id', requireAuth, async (req: AuthRequest, res: Response)
       return;
     }
     const body = req.body ?? {};
+    if (
+      !isValidOptionalDate(body.targetDate) ||
+      (body.progress !== undefined &&
+        (!Number.isInteger(body.progress) || body.progress < 0 || body.progress > 100)) ||
+      (body.projectId !== undefined && !isOptionalPositiveId(body.projectId)) ||
+      (body.status !== undefined && !['ACTIVE', 'COMPLETED', 'ARCHIVED'].includes(body.status)) ||
+      !isOptionalText(body.title, 200) ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.category, 100)
+    ) {
+      res.status(400).json({ error: 'Goal fields contain an invalid value.' });
+      return;
+    }
     const updated = await updateUserGoal(req.dbUser!.id, goalId, {
       title: typeof body.title === 'string' ? body.title : undefined,
       description: typeof body.description === 'string' ? body.description : undefined,
@@ -443,7 +668,12 @@ app.post(
   async (req: AuthRequest, res: Response) => {
     try {
       const goalId = parseId(req.params.id);
-      if (!goalId || typeof req.body?.title !== 'string' || !req.body.title.trim()) {
+      if (
+        !goalId ||
+        typeof req.body?.title !== 'string' ||
+        !req.body.title.trim() ||
+        req.body.title.length > 200
+      ) {
         res.status(400).json({ error: 'Goal ID and milestone title are required.' });
         return;
       }
@@ -527,10 +757,29 @@ app.post('/api/calendar', requireAuth, async (req: AuthRequest, res: Response) =
     if (
       typeof body.title !== 'string' ||
       !body.title.trim() ||
+      body.title.length > 200 ||
       typeof body.startTime !== 'string' ||
       typeof body.endTime !== 'string'
     ) {
       res.status(400).json({ error: 'Title, startTime, and endTime are required.' });
+      return;
+    }
+    const start = new Date(body.startTime);
+    const end = new Date(body.endTime);
+    if (
+      Number.isNaN(start.getTime()) ||
+      Number.isNaN(end.getTime()) ||
+      end.getTime() <= start.getTime()
+    ) {
+      res.status(400).json({ error: 'Event end time must be after a valid start time.' });
+      return;
+    }
+    if (
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.location, 500) ||
+      (body.allDay !== undefined && typeof body.allDay !== 'boolean')
+    ) {
+      res.status(400).json({ error: 'Calendar event fields contain an invalid value.' });
       return;
     }
     const event = await localCalendarProvider.createEvent(req.dbUser!.id, {
@@ -556,10 +805,43 @@ app.patch('/api/calendar/:id', requireAuth, async (req: AuthRequest, res: Respon
       res.status(400).json({ error: 'Invalid event ID.' });
       return;
     }
+    const body = req.body ?? {};
+    if (
+      !isOptionalText(body.title, 200) ||
+      !isOptionalText(body.description, 5000) ||
+      !isOptionalText(body.location, 500) ||
+      (body.allDay !== undefined && typeof body.allDay !== 'boolean')
+    ) {
+      res.status(400).json({ error: 'Calendar event fields contain an invalid value.' });
+      return;
+    }
+    if (
+      (body.startTime !== undefined &&
+        (typeof body.startTime !== 'string' || Number.isNaN(new Date(body.startTime).getTime()))) ||
+      (body.endTime !== undefined &&
+        (typeof body.endTime !== 'string' || Number.isNaN(new Date(body.endTime).getTime())))
+    ) {
+      res.status(400).json({ error: 'Event start and end must be valid date strings.' });
+      return;
+    }
+    if (body.startTime !== undefined || body.endTime !== undefined) {
+      const existingEvents = await localCalendarProvider.listEvents(req.dbUser!.id);
+      const existing = existingEvents.find((item) => item.id === eventId);
+      if (!existing) {
+        res.status(404).json({ error: 'Calendar event not found.' });
+        return;
+      }
+      const start = body.startTime === undefined ? existing.startTime : new Date(body.startTime);
+      const end = body.endTime === undefined ? existing.endTime : new Date(body.endTime);
+      if (end.getTime() <= start.getTime()) {
+        res.status(400).json({ error: 'Event end time must be after start time.' });
+        return;
+      }
+    }
     const event = await localCalendarProvider.updateEvent(
       req.dbUser!.id,
       eventId,
-      req.body ?? {}
+      body
     );
     if (!event) {
       res.status(404).json({ error: 'Calendar event not found.' });
@@ -617,8 +899,7 @@ app.post('/api/ai/briefing', requireAuth, aiRateLimit, async (req: AuthRequest, 
   try {
     const profile = await getUserProfile(req.dbUser!.id);
     const displayName = profile?.displayName || 'there';
-    const nowIso =
-      typeof req.body?.nowIso === 'string' ? req.body.nowIso : new Date().toISOString();
+    const nowIso = toIsoInTimezone(new Date(), profile?.timezone || 'UTC');
     const summary = await aiProvider.generateBriefing(req.dbUser!.id, displayName, nowIso);
     res.json({ summary });
   } catch (error) {
@@ -629,8 +910,7 @@ app.post('/api/ai/briefing', requireAuth, aiRateLimit, async (req: AuthRequest, 
 
 app.post('/api/ai/recommend-now', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
-    const nowIso =
-      typeof req.body?.nowIso === 'string' ? req.body.nowIso : new Date().toISOString();
+    const nowIso = await getUserNowIso(req.dbUser!.id);
     const recommendation = await aiProvider.recommendNextAction(req.dbUser!.id, nowIso);
     res.json({ recommendation });
   } catch (error) {
@@ -642,12 +922,11 @@ app.post('/api/ai/recommend-now', requireAuth, aiRateLimit, async (req: AuthRequ
 app.post('/api/ai/parse-command', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const input = typeof req.body?.input === 'string' ? req.body.input.trim() : '';
-    if (!input) {
-      res.status(400).json({ error: 'Command text is required.' });
+    if (!input || input.length > 5000) {
+      res.status(400).json({ error: 'Command text is required and must be 5,000 characters or fewer.' });
       return;
     }
-    const nowIso =
-      typeof req.body?.nowIso === 'string' ? req.body.nowIso : new Date().toISOString();
+    const nowIso = await getUserNowIso(req.dbUser!.id);
     const plan = await aiProvider.parseNaturalLanguageCommand(
       req.dbUser!.id,
       input,
@@ -663,7 +942,41 @@ app.post('/api/ai/parse-command', requireAuth, aiRateLimit, async (req: AuthRequ
 app.post('/api/ai/execute-plan', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
     const plan = req.body?.plan as ParsedNaturalLanguagePlan | undefined;
-    if (!plan || !Array.isArray(plan.actions)) {
+    if (
+      !plan ||
+      !Array.isArray(plan.actions) ||
+      plan.actions.length === 0 ||
+      plan.actions.length > 50 ||
+      plan.actions.some((action) =>
+        !action ||
+        !['CREATE_TASK', 'CREATE_PROJECT', 'CREATE_EVENT'].includes(action.actionType) ||
+        typeof action.title !== 'string' ||
+        !action.title.trim() ||
+        action.title.length > 200 ||
+        (action.description !== undefined &&
+          (typeof action.description !== 'string' || action.description.length > 5000)) ||
+        !['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(action.priority) ||
+        !Number.isInteger(action.estimatedMinutes) ||
+        action.estimatedMinutes < 1 ||
+        action.estimatedMinutes > 1440 ||
+        (action.projectId !== undefined &&
+          action.projectId !== null &&
+          (!Number.isInteger(action.projectId) || action.projectId <= 0)) ||
+        (action.projectName !== undefined &&
+          action.projectName !== null &&
+          typeof action.projectName !== 'string') ||
+        (action.tagNames !== undefined &&
+          (!Array.isArray(action.tagNames) ||
+            action.tagNames.length > 50 ||
+            action.tagNames.some((tag) => typeof tag !== 'string' || tag.length > 100))) ||
+        [action.dueDate, action.startTime, action.endTime].some(
+          (date) =>
+            date !== undefined &&
+            date !== null &&
+            (typeof date !== 'string' || Number.isNaN(new Date(date).getTime()))
+        )
+      )
+    ) {
       res.status(400).json({ error: 'Valid action plan is required.' });
       return;
     }
@@ -734,19 +1047,60 @@ app.post('/api/ai/execute-plan', requireAuth, aiRateLimit, async (req: AuthReque
 
 app.post('/api/ai/chat', requireAuth, aiRateLimit, async (req: AuthRequest, res: Response) => {
   try {
-    const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
-    if (messages.length === 0) {
-      res.status(400).json({ error: 'Messages array is required.' });
+    const messages: unknown[] = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    if (
+      messages.length === 0 ||
+      messages.length > 30 ||
+      messages.some((message: unknown) => {
+        if (typeof message !== 'object' || message === null) return true;
+        const turn = message as { role?: unknown; content?: unknown };
+        return (
+          !['user', 'assistant'].includes(String(turn.role)) ||
+          typeof turn.content !== 'string' ||
+          !turn.content.trim() ||
+          turn.content.length > 4000
+        );
+      })
+    ) {
+      res.status(400).json({ error: 'Provide up to 30 valid chat messages of at most 4,000 characters each.' });
       return;
     }
-    const nowIso =
-      typeof req.body?.nowIso === 'string' ? req.body.nowIso : new Date().toISOString();
-    const response = await aiProvider.chatWithTools(req.dbUser!.id, messages, nowIso);
+    const nowIso = await getUserNowIso(req.dbUser!.id);
+    const response = await aiProvider.chatWithTools(
+      req.dbUser!.id,
+      messages as ChatTurnMessage[],
+      nowIso
+    );
     res.json(response);
   } catch (error) {
     console.error('AI chat error:', error);
     res.status(500).json({ error: formatGeminiError(error) });
   }
+});
+
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+app.use((error: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+
+  const status =
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof error.status === 'number'
+      ? error.status
+      : 500;
+  const message = status === 413
+    ? 'Request body is too large.'
+    : status === 400
+      ? 'Request body is invalid.'
+      : 'Internal server error.';
+  res.status(status).json({ error: message });
 });
 
 async function startServer() {
@@ -760,15 +1114,20 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = __dirname;
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`LifeOS server running on http://0.0.0.0:${port}`);
+  await new Promise<void>((resolve, reject) => {
+    const server = app.listen(port, '0.0.0.0', () => {
+      server.off('error', reject);
+      console.log(`LifeOS server running on http://0.0.0.0:${port}`);
+      resolve();
+    });
+    server.once('error', reject);
   });
 }
 

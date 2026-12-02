@@ -59,6 +59,31 @@ export async function getOrCreateUser(
 
 async function seedInitialWorkspace(userId: number, displayName: string) {
   try {
+    if (process.env.SEED_DEMO_WORKSPACE !== 'true') {
+      await db.transaction(async (tx) => {
+        const [starterTask] = await tx
+          .insert(tasks)
+          .values({
+            userId,
+            title: 'Plan your first task',
+            description: 'Add a clear next action to get started with your workspace.',
+            status: 'TODO',
+            priority: 'MEDIUM',
+            estimatedMinutes: 30,
+            position: 1,
+          })
+          .returning();
+        await tx.insert(activityLog).values({
+          userId,
+          entityType: 'task',
+          entityId: starterTask.id,
+          action: 'workspace_initialized',
+          summary: `Initialized LifeOS workspace for ${displayName}`,
+        });
+      });
+      return;
+    }
+
     const now = new Date();
     const tomorrow = new Date(now);
     tomorrow.setDate(now.getDate() + 1);

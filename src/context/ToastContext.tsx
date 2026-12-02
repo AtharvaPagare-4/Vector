@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 
 type ToastVariant = 'success' | 'error' | 'info';
@@ -11,14 +11,22 @@ interface ToastItem {
 
 interface ToastContextValue {
   showToast: (message: string, variant?: ToastVariant) => void;
+  setEnabled: (enabled: boolean) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const enabledRef = useRef(true);
+
+  const setEnabled = useCallback((enabled: boolean) => {
+    enabledRef.current = enabled;
+    if (!enabled) setToasts([]);
+  }, []);
 
   const showToast = useCallback((message: string, variant: ToastVariant = 'info') => {
+    if (!enabledRef.current && variant !== 'error') return;
     const id = Date.now() + Math.floor(Math.random() * 1000);
     setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
     setTimeout(() => {
@@ -31,7 +39,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={{ showToast, setEnabled }}>
       {children}
       <div
         aria-live="polite"

@@ -1,25 +1,51 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
 import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileNav } from './components/layout/MobileNav';
-import { CommandPalette } from './components/modals/CommandPalette';
-import { TaskModal } from './components/modals/TaskModal';
-import { ProjectModal } from './components/modals/ProjectModal';
-import { GoalModal } from './components/modals/GoalModal';
-import { WhatNowModal } from './components/modals/WhatNowModal';
-import { DashboardView } from './components/views/DashboardView';
-import { TasksView } from './components/views/TasksView';
-import { ProjectsView } from './components/views/ProjectsView';
-import { GoalsView } from './components/views/GoalsView';
-import { CalendarView } from './components/views/CalendarView';
-import { AnalyticsView } from './components/views/AnalyticsView';
-import { AssistantView } from './components/views/AssistantView';
-import { SettingsView } from './components/views/SettingsView';
 import { Button } from './components/ui/Button';
 import type { GoalItem, ProjectItem, TaskItem } from './types/lifeos';
+
+const DashboardView = lazy(() => import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })));
+const TasksView = lazy(() => import('./components/views/TasksView').then((m) => ({ default: m.TasksView })));
+const ProjectsView = lazy(() => import('./components/views/ProjectsView').then((m) => ({ default: m.ProjectsView })));
+const GoalsView = lazy(() => import('./components/views/GoalsView').then((m) => ({ default: m.GoalsView })));
+const CalendarView = lazy(() => import('./components/views/CalendarView').then((m) => ({ default: m.CalendarView })));
+const AnalyticsView = lazy(() => import('./components/views/AnalyticsView').then((m) => ({ default: m.AnalyticsView })));
+const AssistantView = lazy(() => import('./components/views/AssistantView').then((m) => ({ default: m.AssistantView })));
+const SettingsView = lazy(() => import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const CommandPalette = lazy(() => import('./components/modals/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const TaskModal = lazy(() => import('./components/modals/TaskModal').then((m) => ({ default: m.TaskModal })));
+const ProjectModal = lazy(() => import('./components/modals/ProjectModal').then((m) => ({ default: m.ProjectModal })));
+const GoalModal = lazy(() => import('./components/modals/GoalModal').then((m) => ({ default: m.GoalModal })));
+const WhatNowModal = lazy(() => import('./components/modals/WhatNowModal').then((m) => ({ default: m.WhatNowModal })));
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[#FAFAFB] dark:bg-[#0C0E12] px-6">
+          <div className="max-w-sm text-center space-y-3">
+            <h1 className="text-lg font-semibold">This section couldn’t load</h1>
+            <p className="text-sm text-zinc-500 dark:text-[#8B92A0]">Refresh the page to retry loading the app.</p>
+            <Button type="button" variant="primary" onClick={() => window.location.reload()}>
+              Refresh app
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function WorkspaceShell() {
   const { user, loading: authLoading } = useAuth();
@@ -176,7 +202,7 @@ function WorkspaceShell() {
             </Button>
           </div>
         ) : (
-          <>
+          <Suspense fallback={<div className="max-w-[1120px] mx-auto px-5 sm:px-10 py-10 text-sm text-zinc-500 dark:text-[#8B92A0]">Loading section…</div>}>
             {activeSection === 'dashboard' && (
               <DashboardView
                 onOpenNewTask={() => openNewTask(null)}
@@ -211,53 +237,69 @@ function WorkspaceShell() {
             {activeSection === 'analytics' && <AnalyticsView />}
             {activeSection === 'assistant' && <AssistantView />}
             {activeSection === 'settings' && <SettingsView />}
-          </>
+          </Suspense>
         )}
       </main>
 
-      <CommandPalette
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        onOpenNewTask={() => openNewTask(null)}
-        onOpenNewProject={openNewProject}
-        onOpenWhatNow={() => setWhatNowOpen(true)}
-      />
+      <Suspense fallback={null}>
+        {commandOpen && (
+          <CommandPalette
+            open
+            onClose={() => setCommandOpen(false)}
+            onOpenNewTask={() => openNewTask(null)}
+            onOpenNewProject={openNewProject}
+            onOpenWhatNow={() => setWhatNowOpen(true)}
+          />
+        )}
 
-      <TaskModal
-        open={taskModalOpen}
-        onClose={() => setTaskModalOpen(false)}
-        editingTask={editingTask}
-        defaultProjectId={defaultTaskProjectId}
-      />
+        {taskModalOpen && (
+          <TaskModal
+            open
+            onClose={() => setTaskModalOpen(false)}
+            editingTask={editingTask}
+            defaultProjectId={defaultTaskProjectId}
+          />
+        )}
 
-      <ProjectModal
-        open={projectModalOpen}
-        onClose={() => setProjectModalOpen(false)}
-        editingProject={editingProject}
-      />
+        {projectModalOpen && (
+          <ProjectModal
+            open
+            onClose={() => setProjectModalOpen(false)}
+            editingProject={editingProject}
+          />
+        )}
 
-      <GoalModal
-        open={goalModalOpen}
-        onClose={() => setGoalModalOpen(false)}
-        editingGoal={editingGoal}
-      />
+        {goalModalOpen && (
+          <GoalModal
+            open
+            onClose={() => setGoalModalOpen(false)}
+            editingGoal={editingGoal}
+          />
+        )}
 
-      <WhatNowModal
-        open={whatNowOpen}
-        onClose={() => setWhatNowOpen(false)}
-      />
+        {whatNowOpen && <WhatNowModal open onClose={() => setWhatNowOpen(false)} />}
+      </Suspense>
     </div>
+  );
+}
+
+function UserWorkspace() {
+  const { user } = useAuth();
+  return (
+    <WorkspaceProvider key={user?.uid ?? 'signed-out'}>
+      <WorkspaceShell />
+    </WorkspaceProvider>
   );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <ToastProvider>
-        <WorkspaceProvider>
-          <WorkspaceShell />
-        </WorkspaceProvider>
-      </ToastProvider>
-    </AuthProvider>
+    <AppErrorBoundary>
+      <AuthProvider>
+        <ToastProvider>
+          <UserWorkspace />
+        </ToastProvider>
+      </AuthProvider>
+    </AppErrorBoundary>
   );
 }

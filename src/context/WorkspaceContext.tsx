@@ -53,12 +53,12 @@ interface WorkspaceContextValue {
   updateTaskOptimistic: (
     taskId: number,
     updates: Parameters<typeof lifeosApi.updateTask>[1]
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   deleteTaskOptimistic: (taskId: number) => Promise<void>;
   focusTask: TaskItem | null;
   focusElapsedSeconds: number;
   startFocusTask: (taskId: number) => Promise<void>;
-  stopFocusTask: (markDone?: boolean) => Promise<void>;
+  stopFocusTask: (markDone?: boolean) => Promise<boolean>;
   pendingAiPrompt: string | null;
   setPendingAiPrompt: (prompt: string | null) => void;
   openAssistantWithPrompt: (prompt: string) => void;
@@ -75,7 +75,7 @@ function applyThemeToDocument(theme: ThemePreference) {
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  const { showToast } = useToast();
+  const { showToast, setEnabled: setToastsEnabled } = useToast();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +100,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const [focusTaskId, setFocusTaskId] = useState<number | null>(null);
   const [focusElapsedSeconds, setFocusElapsedSeconds] = useState(0);
+  const focusStartedAtRef = useRef<number | null>(null);
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
   const briefingLoadedForUser = useRef<string | null>(null);
 
@@ -116,10 +117,25 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!focusTaskId) return;
     const timer = window.setInterval(() => {
-      setFocusElapsedSeconds((prev) => prev + 1);
+      const startedAt = focusStartedAtRef.current;
+      if (startedAt !== null) {
+        setFocusElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+      }
     }, 1000);
     return () => window.clearInterval(timer);
   }, [focusTaskId]);
+
+  useEffect(() => {
+    if (focusTaskId && !tasks.some((task) => task.id === focusTaskId)) {
+      setFocusTaskId(null);
+      setFocusElapsedSeconds(0);
+      focusStartedAtRef.current = null;
+    }
+  }, [focusTaskId, tasks]);
+
+  useEffect(() => {
+    setToastsEnabled(true);
+  }, [user?.uid, setToastsEnabled]);
 
   const refreshBriefing = useCallback(async () => {
     if (!user) return;
@@ -154,6 +170,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setActivity(data.activity);
         setAnalytics(data.analytics);
         setCalendarProviders(data.calendarProviders);
+        setToastsEnabled(data.profile?.notificationsEnabled ?? true);
 
         if (data.profile?.theme) {
           setTheme(data.profile.theme as ThemePreference);
@@ -174,7 +191,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (!silent) setLoading(false);
       }
     },
-    [user, refreshBriefing, showToast]
+    [user, refreshBriefing, showToast, setToastsEnabled]
   );
 
   useEffect(() => {
@@ -194,6 +211,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setBriefingError(null);
       setFocusTaskId(null);
       setFocusElapsedSeconds(0);
+      focusStartedAtRef.current = null;
       setPendingAiPrompt(null);
       setSelectedProjectId(null);
       setLoading(false);
@@ -236,6 +254,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       await refreshWorkspace(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update task', 'error');
+      setTasks((prev) => prev.map((current) => current.id === task.id ? task : current));
       await refreshWorkspace(true);
     }
   };
@@ -243,20 +262,28 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const updateTaskOptimistic = async (
     taskId: number,
     updates: Parameters<typeof lifeosApi.updateTask>[1]
-  ) => {
+  ): Promise<boolean> => {
+    const previousTask = tasks.find((task) => task.id === taskId);
     setTasks((prev) =>
       prev.map((t) => (t.id === taskId ? { ...t, ...updates } : t))
     );
     try {
       await lifeosApi.updateTask(taskId, updates);
       await refreshWorkspace(true);
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to update task', 'error');
+      if (previousTask) {
+        setTasks((prev) => prev.map((task) => task.id === taskId ? previousTask : task));
+      }
       await refreshWorkspace(true);
+      return false;
     }
   };
 
   const deleteTaskOptimistic = async (taskId: number) => {
+    const previousIndex = tasks.findIndex((task) => task.id === taskId);
+    const previousTask = previousIndex >= 0 ? tasks[previousIndex] : null;
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
     try {
       await lifeosApi.deleteTask(taskId);
@@ -264,34 +291,76 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       await refreshWorkspace(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete task', 'error');
+      if (previousTask) {
+        setTasks((prev) => {
+          if (prev.some((task) => task.id === taskId)) return prev;
+          const restored = [...prev];
+          restored.splice(Math.min(previousIndex, restored.length), 0, previousTask);
+          return restored;
+        });
+      }
       await refreshWorkspace(true);
     }
   };
 
   const startFocusTask = async (taskId: number) => {
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task || task.status === 'DONE') return;
+    if (focusTaskId === taskId) return;
+    if (focusTaskId && !(await stopFocusTask(false))) return;
+    focusStartedAtRef.current = Date.now();
     setFocusTaskId(taskId);
     setFocusElapsedSeconds(0);
-    await updateTaskOptimistic(taskId, { status: 'IN_PROGRESS' });
-    showToast('Focus session started', 'success');
+    const started = await updateTaskOptimistic(taskId, { status: 'IN_PROGRESS' });
+    if (started) {
+      showToast('Focus session started', 'success');
+    } else {
+      setFocusTaskId(null);
+      setFocusElapsedSeconds(0);
+      focusStartedAtRef.current = null;
+    }
   };
 
   const stopFocusTask = async (markDone = false) => {
-    if (!focusTaskId) return;
-    const elapsedMins = Math.max(1, Math.round(focusElapsedSeconds / 60));
+    if (!focusTaskId) return true;
+    const currentTime = Date.now();
+    const startedAtMs = focusStartedAtRef.current ?? currentTime - focusElapsedSeconds * 1000;
+    const elapsedMins = Math.max(
+      1,
+      Math.min(1440, Math.round((currentTime - startedAtMs) / 60000))
+    );
     const currentId = focusTaskId;
-    const currentTask = tasks.find((t) => t.id === currentId);
-    const totalMinutes = (currentTask?.actualMinutes ?? 0) + elapsedMins;
+    const startedAt = new Date(startedAtMs).toISOString();
+    const endedAt = new Date(currentTime).toISOString();
     setFocusTaskId(null);
     setFocusElapsedSeconds(0);
-    if (markDone) {
-      await updateTaskOptimistic(currentId, {
-        status: 'DONE',
-        actualMinutes: totalMinutes,
+    let saved: boolean;
+    try {
+      await lifeosApi.recordFocusSession(currentId, {
+        minutes: elapsedMins,
+        startedAt,
+        endedAt,
+        markDone,
       });
-      showToast(`Logged ${elapsedMins}m and completed task`, 'success');
+      await refreshWorkspace(true);
+      saved = true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save focus session', 'error');
+      saved = false;
+    }
+    if (saved) {
+      focusStartedAtRef.current = null;
+      showToast(
+        markDone
+          ? `Logged ${elapsedMins}m and completed task`
+          : `Paused focus timer (${elapsedMins}m logged)`,
+        markDone ? 'success' : 'info'
+      );
+      return true;
     } else {
-      await updateTaskOptimistic(currentId, { actualMinutes: totalMinutes });
-      showToast(`Paused focus timer (${elapsedMins}m logged)`, 'info');
+      setFocusTaskId(currentId);
+      setFocusElapsedSeconds(Math.floor((Date.now() - startedAtMs) / 1000));
+      return false;
     }
   };
 

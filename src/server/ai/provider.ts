@@ -1,6 +1,7 @@
 import { type Content, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   getAnalyticsSummary,
+  getUserProfile,
   listCalendarEventsRaw,
   listUserGoals,
   listUserProjects,
@@ -172,10 +173,11 @@ export class GeminiAIProvider implements AIProvider {
     nowIso: string
   ): Promise<NextActionRecommendation> {
     const ai = getGeminiClient();
-    const [allTasks, allProjects, events] = await Promise.all([
+    const [allTasks, allProjects, events, profile] = await Promise.all([
       listUserTasks(userId),
       listUserProjects(userId),
       listCalendarEventsRaw(userId),
+      getUserProfile(userId),
     ]);
 
     const openTasks = allTasks.filter((t) => t.status !== 'DONE');
@@ -193,6 +195,9 @@ export class GeminiAIProvider implements AIProvider {
 
     const context = {
       currentTime: nowIso,
+      timezone: profile?.timezone ?? 'UTC',
+      workdayStart: profile?.workdayStart ?? '09:00',
+      workdayEnd: profile?.workdayEnd ?? '18:00',
       openTasks: openTasks.map((t) => ({
         id: t.id,
         title: t.title,
@@ -215,7 +220,7 @@ export class GeminiAIProvider implements AIProvider {
 
     const response = await ai.models.generateContent({
       model: DEFAULT_MODEL,
-      contents: `Analyze the current time, calendar commitments, task deadlines, priorities, estimated durations, and project deadlines. Pick the single best task to execute right now.\n\nData:\n${JSON.stringify(context)}`,
+      contents: `Analyze the current time, the user's timezone and workday, calendar commitments, task deadlines, priorities, estimated durations, and project deadlines. Pick the single best task to execute right now, respecting the user's available work time.\n\nData:\n${JSON.stringify(context)}`,
       config: {
         systemInstruction:
           'You are LifeOS execution strategist. Select the single best open task ID from openTasks. Provide crisp reasoning grounded in deadlines, priority, and available time.',
@@ -253,18 +258,31 @@ export class GeminiAIProvider implements AIProvider {
     });
 
     const parsed = safeParseJson<Partial<NextActionRecommendation>>(response.text, {});
+    const selectedTask = openTasks.find(
+      (task) => task.id === parsed.recommendedTaskId
+    ) ?? openTasks[0];
+    const openTaskIds = new Set(openTasks.map((task) => task.id));
     return {
-      recommendedTaskId: parsed.recommendedTaskId ?? openTasks[0].id,
-      title: parsed.title || openTasks[0].title,
+      recommendedTaskId: selectedTask.id,
+      title: selectedTask.title,
       metaSummary:
         parsed.metaSummary ||
-        `${openTasks[0].priority} priority · ~${openTasks[0].estimatedMinutes} minutes`,
+        `${selectedTask.priority} priority · ~${selectedTask.estimatedMinutes} minutes`,
       reason:
         parsed.reason ||
         'Selected based on priority weight, upcoming deadline, and current schedule availability.',
       suggestedDurationMinutes:
-        parsed.suggestedDurationMinutes || openTasks[0].estimatedMinutes || 30,
-      runnerUpIds: Array.isArray(parsed.runnerUpIds) ? parsed.runnerUpIds : [],
+        Number.isFinite(parsed.suggestedDurationMinutes) &&
+        parsed.suggestedDurationMinutes! > 0
+          ? Math.min(600, Math.round(parsed.suggestedDurationMinutes!))
+          : selectedTask.estimatedMinutes || 30,
+      runnerUpIds: Array.isArray(parsed.runnerUpIds)
+        ? [...new Set(
+            parsed.runnerUpIds.filter(
+              (id) => Number.isInteger(id) && openTaskIds.has(id) && id !== selectedTask.id
+            )
+          )].slice(0, 3)
+        : [],
     };
   }
 

@@ -27,12 +27,18 @@ export function minutesUntilNextEvent(
   events: RankableEvent[],
   now: Date
 ): number | null {
-  const upcoming = events
-    .map(eventStart)
-    .filter((ts) => !Number.isNaN(ts) && ts > now.getTime())
+  const nowMs = now.getTime();
+  const validEvents = events
+    .map((event) => ({ start: eventStart(event), end: new Date(event.endTime).getTime() }))
+    .filter(({ start, end }) => !Number.isNaN(start) && !Number.isNaN(end) && end > start);
+  if (validEvents.some(({ start, end }) => start <= nowMs && end > nowMs)) return 0;
+
+  const upcoming = validEvents
+    .map(({ start }) => start)
+    .filter((ts) => ts > nowMs)
     .sort((a, b) => a - b);
   if (upcoming.length === 0) return null;
-  return Math.max(0, Math.round((upcoming[0] - now.getTime()) / 60000));
+  return Math.max(0, Math.round((upcoming[0] - nowMs) / 60000));
 }
 
 export function scoreTask(

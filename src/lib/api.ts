@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { getCurrentUser } from './firebase';
 import type {
   AnalyticsSummary,
   BootstrapResponse,
@@ -15,7 +15,7 @@ import type {
 } from '../types/lifeos';
 
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const user = auth.currentUser;
+  const user = await getCurrentUser();
   if (!user) {
     throw new Error('Authentication required');
   }
@@ -84,6 +84,15 @@ export const lifeosApi = {
   ) =>
     apiRequest<{ task: TaskItem }>(`/api/tasks/${id}`, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  recordFocusSession: (
+    id: number,
+    payload: { minutes: number; startedAt: string; endedAt: string; markDone: boolean }
+  ) =>
+    apiRequest<{ task: TaskItem }>(`/api/tasks/${id}/focus-sessions`, {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
 
@@ -223,19 +232,17 @@ export const lifeosApi = {
   getAiBriefing: () =>
     apiRequest<{ summary: string }>('/api/ai/briefing', {
       method: 'POST',
-      body: JSON.stringify({ nowIso: new Date().toISOString() }),
     }),
 
   recommendNow: () =>
     apiRequest<{ recommendation: NextActionRecommendation }>('/api/ai/recommend-now', {
       method: 'POST',
-      body: JSON.stringify({ nowIso: new Date().toISOString() }),
     }),
 
   parseCommand: (input: string) =>
     apiRequest<{ plan: ParsedNaturalLanguagePlan }>('/api/ai/parse-command', {
       method: 'POST',
-      body: JSON.stringify({ input, nowIso: new Date().toISOString() }),
+      body: JSON.stringify({ input }),
     }),
 
   executePlan: (plan: ParsedNaturalLanguagePlan) =>
@@ -254,6 +261,6 @@ export const lifeosApi = {
       didMutate: boolean;
     }>('/api/ai/chat', {
       method: 'POST',
-      body: JSON.stringify({ messages, nowIso: new Date().toISOString() }),
+      body: JSON.stringify({ messages }),
     }),
 };

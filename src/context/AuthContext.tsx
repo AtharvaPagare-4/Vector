@@ -1,14 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  User,
-} from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import type { User } from 'firebase/auth';
+import { loadFirebaseAuth } from '../lib/firebase';
 
 interface AuthContextValue {
   user: User | null;
@@ -65,17 +57,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signingUpRef = useRef(false);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      if (signingUpRef.current) return;
-      setUser(nextUser);
-      setLoading(false);
-    });
-    return () => unsubscribe();
+    let disposed = false;
+    let unsubscribe = () => {};
+    void loadFirebaseAuth()
+      .then(({ auth, onAuthStateChanged }) => {
+        if (disposed) return;
+        unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+          if (signingUpRef.current) return;
+          setUser(nextUser);
+          setLoading(false);
+        });
+      })
+      .catch((err: unknown) => {
+        if (disposed) return;
+        setAuthError(formatAuthError(err));
+        setLoading(false);
+      });
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, []);
 
   const signInWithGoogle = async () => {
     setAuthError(null);
     try {
+      const { auth, googleAuthProvider, signInWithPopup } = await loadFirebaseAuth();
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
       setAuthError(formatAuthError(err));
@@ -86,6 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithEmail = async (email: string, password: string) => {
     setAuthError(null);
     try {
+      const { auth, signInWithEmailAndPassword } = await loadFirebaseAuth();
       await signInWithEmailAndPassword(auth, email, password);
     } catch (err) {
       setAuthError(formatAuthError(err));
@@ -101,6 +109,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     signingUpRef.current = true;
     try {
+      const { auth, createUserWithEmailAndPassword, updateProfile } = await loadFirebaseAuth();
       const cred = await createUserWithEmailAndPassword(auth, email, password);
       if (displayName.trim()) {
         await updateProfile(cred.user, { displayName: displayName.trim() });
@@ -111,7 +120,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     } catch (err) {
       signingUpRef.current = false;
-      setUser(auth.currentUser);
+      setUser((await loadFirebaseAuth().catch(() => null))?.auth.currentUser ?? null);
       setLoading(false);
       setAuthError(formatAuthError(err));
       throw err;
@@ -119,6 +128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    const { auth, signOut } = await loadFirebaseAuth();
     await signOut(auth);
   };
 

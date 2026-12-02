@@ -33,10 +33,37 @@ Set `SEED_DEMO_WORKSPACE=true` only if you want the sample projects on first sig
 - `npm run build` — Vite client build plus an esbuild bundle at `dist/server.js`
 - `npm start` — production process (`NODE_ENV=production node dist/server.js`)
 
-## Production
+## Production on Render
 
-Run `npm run build`, then `npm start` with the same environment variables on the host. The process serves `dist/` and the API. Postgres and `GEMINI_API_KEY` stay on the server. Firebase authorized domains must include the public host.
+Create a **Web Service** using the repository root and Node runtime:
 
-`GET /api/health` checks that the process can reach Postgres. It does not return credentials.
+- Build: `npm ci && npm run build`
+- Start: `npm start`
+- Health check path: `/api/health`
 
-`POST /api/jobs/notifications` with header `x-job-token: $JOB_SECRET` refreshes in-app due and briefing notifications. The signed-in app also refreshes them on load.
+The build creates the Vite client in `dist/` and bundles the Express server to `dist/server.js`. Express serves both from one origin. The frontend uses relative `/api` paths, so no separate API URL or CORS configuration is needed. The server listens on Render's `PORT` at `0.0.0.0`.
+
+Set these service environment variables:
+
+| Variable | Required | Value |
+| --- | --- | --- |
+| `SQL_HOST` | Yes | Hostname from the Render Postgres internal connection details |
+| `SQL_USER` | Yes | Postgres username |
+| `SQL_PASSWORD` | Yes | Postgres password |
+| `SQL_DB_NAME` | Yes | Postgres database name |
+| `GEMINI_API_KEY` | No | Gemini API key; needed for AI assistant features |
+| `SQL_SSL` | No | Set to `true` only when the selected Postgres connection requires TLS; otherwise leave unset |
+| `SQL_SSL_REJECT_UNAUTHORIZED` | No | Defaults to certificate verification; keep unset or `true` for verified TLS |
+| `SEED_DEMO_WORKSPACE` | No | Leave unset or `false` for production; set `true` only to seed demo content on new accounts |
+
+Firebase web configuration is read from the checked-in `firebase-applet-config.json` and is public client configuration. In Firebase Authentication settings, add the deployed `*.onrender.com` hostname as an authorized domain and enable the sign-in providers used by the app. For server-side token verification, add the Firebase service account JSON in Render as a **Secret File**, then set `GOOGLE_APPLICATION_CREDENTIALS` to its mounted path (for example `/etc/secrets/firebase-service-account.json`). Do not commit the service account file.
+
+Render supplies `PORT`; `npm start` sets production mode. Do not set local `PORT`, `NODE_ENV`, or `DISABLE_HMR` values in the Render service. No cookie, session, or cross-origin configuration is used; API requests use Firebase bearer tokens.
+
+After creating the Render Postgres database, apply the checked-in migrations manually from a one-off shell with the app's database environment variables available:
+
+```sh
+npm run db:migrate
+```
+
+Do not add this command to the start command. `GET /api/health` checks database connectivity and returns no credentials.
